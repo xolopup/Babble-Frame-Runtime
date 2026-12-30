@@ -28,6 +28,7 @@ jobs:
         with:
           # Get only the direct submodules because tools/build_executorch.sh gets the nested dependencies.
           submodules: true
+          lfs: true   # The tests load the models.
 
       - name: Build
         uses: ./.github/actions/build-runtime
