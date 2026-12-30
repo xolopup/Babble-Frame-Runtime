@@ -3,8 +3,8 @@
 // An IModelRunner for ONNX models, with ONNX Runtime loaded at run time (dlopen), so the runtime builds and runs
 // without it and only ONNX models need it. The library is libonnxruntime.so.1 next to the babble-runtime binary
 // (the build copies it there), or the file in $BABBLE_ONNXRUNTIME, or the build tree's copy for tests.
-// It is loaded with RTLD_DEEPBIND because babble-runtime links libstdc++ statically: ONNX Runtime then keeps using
-// its own libstdc++ instead of the runtime's copy.
+// It uses the libstdc++ of the OS while babble-runtime has its own, so babble-runtime must not export its copy (see
+// runtime/exports.list).
 
 #include "model/model_runner.h"
 

@@ -63,8 +63,8 @@ Ort &ort() {
         for (const auto &t : tries) {
             if (t.find('/') != std::string::npos && !std::filesystem::exists(t))
                 continue;
-            // RTLD_DEEPBIND: the library resolves its own symbols (and its libstdc++) before the runtime's.
-            o.lib = dlopen(t.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+            // Not RTLD_DEEPBIND: the library and the libstdc++ of the OS could then use different copies of a symbol.
+            o.lib = dlopen(t.c_str(), RTLD_NOW | RTLD_LOCAL);
             if (o.lib) {
                 o.path = t;
                 break;

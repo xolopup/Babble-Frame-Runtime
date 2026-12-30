@@ -164,7 +164,10 @@ set_target_properties(babble_runtime PROPERTIES OUTPUT_NAME babble-runtime
     BUILD_RPATH "${THIRD_PARTY}/openvr/lib/linuxarm64" INSTALL_RPATH "$ORIGIN")
 target_link_options(babble_runtime PRIVATE "-Wl,-rpath,$ORIGIN"
     $<$<CONFIG:Release>:-Wl,--strip-all>
-    -rdynamic)   # This option puts function names in crash backtraces.
+    # Export only our own functions, for the names in crash backtraces. Never use -rdynamic here: it also exports the
+    # static libstdc++, and a library that uses the libstdc++ of the OS (ONNX Runtime) then calls into both and crashes.
+    "-Wl,--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/exports.list")
+set_property(TARGET babble_runtime APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.list)
 if(NOT BABBLE_ASAN)
     # Link libstdc++ statically because the binary must not use the libstdc++ of the OS.
     target_link_options(babble_runtime PRIVATE -static-libstdc++ -static-libgcc)
