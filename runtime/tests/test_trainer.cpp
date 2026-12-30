@@ -595,33 +595,70 @@ TEST_CASE("training: a retrained model replaces the one in use only if that came
     fs::remove_all(data);
 }
 
-TEST_CASE("training: a dot step has no score") {
-    const fs::path data = temp_data("dotscore");
+TEST_CASE("training: a wave step labels the jaw by the bar, down and up again") {
+    const train::Routine r = train::default_routine();
+    const auto s = *std::find_if(r.steps.begin(), r.steps.end(), [](const auto &x) { return x.id == "jaw_wave"; });
+    CHECK_FALSE(train::dot_at(r, s, 5));
+    std::vector<float> v(train::kLabelCount);
+    const double hold = r.relax_s + r.ramp_s;
+    const size_t jaw = std::find(face::kShapes.begin(), face::kShapes.end(), std::string("jawOpen")) - face::kShapes.begin();
+    const size_t out = std::find(face::kShapes.begin(), face::kShapes.end(), std::string("tongueOut")) - face::kShapes.begin();
+    CHECK(*train::step_label(r, s, hold + 0.001) == Approx(1).epsilon(0.01));
+    CHECK(*train::step_label(r, s, hold + 2) == Approx(0).epsilon(0.01));
+    CHECK(*train::step_label(r, s, hold + 4) == Approx(1).epsilon(0.01));
+    CHECK(*train::step_label(r, s, hold + s.hold_s - 0.001) == Approx(1).epsilon(0.01));
+    float last = 0;
+    for (double t = 0; t < r.step_duration(s); t += 0.02) {
+        train::step_values(r, s, t, v.data());
+        CHECK(std::fabs(v[jaw] - last) < 0.05f);   // It never jumps.
+        CHECK(v[out] == 0.0f);
+        last = v[jaw];
+    }
+    train::step_values(r, s, hold + 2.3, v.data());   // The face is a moment behind the bar.
+    CHECK(v[jaw] < 0.01f);
+}
+
+TEST_CASE("training: a take to the wrong side is reported") {
+    const fs::path data = temp_data("side");
     const std::string name = fast_session(data);
     {
         std::ifstream in(data / "training" / "sets" / name / "session.json");
         json j = json::parse(in);
-        j["routine"] = train::to_json(train::default_routine());
+        j["routine"]["steps"].push_back({{"id", "tongue_left"}, {"targets", {{"tongueLeft", 1}, {"tongueOut", 1}}}, {"hold_s", 0.3}});
+        j["routine"]["steps"].push_back({{"id", "tongue_right"}, {"targets", {{"tongueRight", 1}, {"tongueOut", 1}}}, {"hold_s", 0.3}});
         std::ofstream(data / "training" / "sets" / name / "session.json") << j;
     }
-    const fs::path dir = data / "training" / "sets" / name;
-    for (const char *id : {"tongue_follow", "tongue_out"}) {
-        std::ofstream(dir / (std::string("step_") + id + ".bin")) << "x";
-        std::ofstream(dir / (std::string("step_") + id + ".json")) << R"({"samples": 800, "quality": 0.2})";
-    }
+    FakeFace face;
     train::TrainerDeps deps;
+    deps.raw = &face.raw;
     deps.data_dir = data;
     deps.speak = false;
-    train::Trainer t(deps);
+    const auto step = [](const train::Trainer &t, const std::string &id) {
+        for (const auto &s : t.status().steps)
+            if (s.id == id)
+                return s;
+        return train::StepStatus{};
+    };
+    {
+        train::Trainer t(deps);
+        REQUIRE(t.open_set(name));
+        REQUIRE(t.record({"tongue_left", "smile"}));
+        REQUIRE(face.run_until_idle(t, 0.8));
+        CHECK(step(t, "tongue_left").recorded);
+        CHECK_FALSE(step(t, "tongue_left").other_side);
+        CHECK(t.status().message == "Recording done");
+        // The face goes left while the step asks for right.
+        std::swap(face.ids[std::find(face::kShapes.begin(), face::kShapes.end(), std::string("tongueLeft")) - face::kShapes.begin()],
+                  face.ids[std::find(face::kShapes.begin(), face::kShapes.end(), std::string("tongueRight")) - face::kShapes.begin()]);
+        REQUIRE(t.record({"tongue_right", "smile"}));
+        REQUIRE(face.run_until_idle(t, 0.8));
+        CHECK(step(t, "tongue_right").other_side);
+        CHECK_FALSE(step(t, "smile").other_side);   // Both sides alike: no side to get wrong.
+        CHECK(t.status().message.find("other side") != std::string::npos);
+    }
+    train::Trainer t(deps);   // It is saved with the take.
     REQUIRE(t.open_set(name));
-    int seen = 0;
-    for (const auto &s : t.status().steps)
-        if (s.id == "tongue_follow" || s.id == "tongue_out") {
-            seen++;
-            CHECK(s.recorded);
-            CHECK(s.quality == doctest::Approx(s.id == "tongue_follow" ? -1 : 0.2));
-        }
-    CHECK(seen == 2);
+    CHECK(step(t, "tongue_right").other_side);
     fs::remove_all(data);
 }
 

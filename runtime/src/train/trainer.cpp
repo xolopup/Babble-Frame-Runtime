@@ -29,7 +29,7 @@ namespace {
 
 constexpr char kMagic1[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '1'};   // Older takes, see trainer.h.
 constexpr char kMagic[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '2'};
-constexpr double kDotLagS = 0.3;   // How long the tongue is behind the dot.
+constexpr double kDotLagS = 0.3;   // How long the face is behind the dot or the wave.
 static_assert(face::kShapes.size() == kShapeCount && kShapeCount + face::kExtraShapes.size() == kLabelCount);
 constexpr uint64_t kFramesTimeoutNs = 1'000'000'000ull;
 
@@ -116,12 +116,18 @@ Routine default_routine() {
     };
     step("neutral", "Neutral", "Neutral face", "Relax your face completely and keep it still", {}, 3.0);
     step("jaw_open", "Jaw", "Jaw open", "Open your jaw as wide as you can", {{"jawOpen", 1}});
+    // The mouth is open in every tongue step. These show it without the tongue, or a model takes one for the other.
+    step("jaw_wave", "Jaw", "Open and close", "Slowly open and close your mouth with the bar. Keep your tongue inside",
+         {{"jawOpen", 1}}, 12.0);
+    r.steps.back().path = "wave";
     step("jaw_left", "Jaw", "Jaw left", "Slide your jaw to the left", {{"jawLeft", 1}});
     step("jaw_right", "Jaw", "Jaw right", "Slide your jaw to the right", {{"jawRight", 1}});
     step("jaw_forward", "Jaw", "Jaw forward", "Push your jaw forward", {{"jawForward", 1}});
     step("mouth_close", "Jaw", "Closed mouth, jaw open", "Open your jaw halfway but keep your lips together",
          {{"jawOpen", 0.5f}, {"mouthClose", 0.5f}});
     step("smile", "Mouth", "Smile", "Smile wide with both corners", {{"mouthSmileLeft", 1}, {"mouthSmileRight", 1}});
+    step("smile_open", "Mouth", "Open smile", "Smile wide with your mouth open. Keep your tongue inside",
+         {{"mouthSmileLeft", 1}, {"mouthSmileRight", 1}, {"jawOpen", 0.4f}});
     extra("smile_left", "Mouth", "Smile left", "Smile with only the left corner of your mouth", {{"mouthSmileLeft", 1}});
     extra("smile_right", "Mouth", "Smile right", "Smile with only the right corner of your mouth",
           {{"mouthSmileRight", 1}});
@@ -253,7 +259,7 @@ std::optional<Routine> routine_from_json(const json &j, std::string *error) {
             st.group = s.value("group", "Other");
             st.optional = s.value("optional", false);
             st.path = s.value("path", "");
-            if (!st.path.empty() && st.path != "dot" && st.path != "dot_wide")
+            if (!st.path.empty() && st.path != "dot" && st.path != "dot_wide" && st.path != "wave")
                 return fail("routine step " + st.id + ": unknown path " + st.path);
             const json targets = s.value("targets", json::object());   // Named: items() would dangle on a temporary.
             for (const auto &[k, v] : targets.items()) {
@@ -283,8 +289,13 @@ std::optional<float> step_label(const Routine &r, const Step &s, double t) {
     if (t < r.ramp_s)
         return r.ramp_s > 0 ? float(t / r.ramp_s) : 1.0f;
     t -= r.ramp_s;
-    if (t < s.hold_s)
-        return 1.0f;
+    if (t < s.hold_s) {
+        if (s.path != "wave")
+            return 1.0f;
+        // Down to 0 and back up about every 4 seconds, at an even speed: a half-open mouth is as important as the ends.
+        const double x = std::max(1.0, std::round(s.hold_s / 4)) * t / s.hold_s;
+        return float(std::fabs(2 * (x - std::floor(x)) - 1));
+    }
     t -= s.hold_s;
     if (t < r.release_s)
         return r.release_s > 0 ? float(1.0 - t / r.release_s) : 0.0f;
@@ -292,7 +303,7 @@ std::optional<float> step_label(const Routine &r, const Step &s, double t) {
 }
 
 std::optional<Dot> dot_at(const Routine &r, const Step &s, double t) {
-    if (s.path.empty())
+    if (s.path != "dot" && s.path != "dot_wide")
         return std::nullopt;
     const double h = t - r.relax_s - r.ramp_s;
     if (h <= 0 || h >= s.hold_s)
@@ -308,7 +319,7 @@ std::optional<Dot> dot_at(const Routine &r, const Step &s, double t) {
 
 void step_values(const Routine &r, const Step &s, double t, float *out) {
     std::fill_n(out, kLabelCount, 0.0f);
-    const float label = step_label(r, s, t).value_or(0.0f);
+    const float label = step_label(r, s, s.path == "wave" ? std::max(0.0, t - kDotLagS) : t).value_or(0.0f);
     const auto dot = dot_at(r, s, t - kDotLagS);
     for (const auto &[shape, v] : s.targets) {
         const size_t i = shape_index(shape);
@@ -346,7 +357,7 @@ json to_json(const Status &s) {
     for (const auto &st : s.steps)
         steps.push_back({{"id", st.id}, {"label", st.label}, {"group", st.group}, {"recorded", st.recorded},
                          {"samples", st.samples}, {"quality", st.quality}, {"recorded_at", st.recorded_at},
-                         {"base_model", st.base_model}, {"optional", st.optional}});
+                         {"base_model", st.base_model}, {"optional", st.optional}, {"other_side", st.other_side}});
     json sets = json::array();
     for (const auto &si : s.sets)
         sets.push_back({{"name", si.name}, {"default", si.is_default}, {"steps", si.steps}, {"samples", si.samples},
@@ -435,6 +446,8 @@ struct Trainer::Impl {
         double n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
     };
     std::vector<Corr> corr;
+    // The same for left minus right of each pair that the take moves to one side; `shape` is the left one.
+    std::vector<Corr> sides;
 
     // Training.
     bool correction_on = false;
@@ -619,7 +632,8 @@ struct Trainer::Impl {
             if (j.is_object() && fs::exists(set_dir / ("step_" + s.id + ".bin"))) {
                 st.recorded = true;
                 st.samples = j.value("samples", 0u);
-                st.quality = s.path.empty() ? j.value("quality", 0.0f) : -1.0f;
+                st.quality = j.value("quality", 0.0f);
+                st.other_side = j.value("other_side", false);
                 st.recorded_at = j.value("recorded_at", 0.0);
                 st.base_model = j.value("base_model", "");
             }
@@ -870,6 +884,17 @@ struct Trainer::Impl {
         for (const auto &[shape, v] : step->targets)
             if (v != 0 && shape_index(shape) < kShapeCount)   // The built-in model does not have the extra shapes.
                 corr.push_back({shape_index(shape)});
+        sides.clear();
+        const auto target = [&](const std::string &shape) {
+            const auto it = step->targets.find(shape);
+            return it == step->targets.end() ? 0.0f : it->second;
+        };
+        for (size_t i = 0; i < kShapeCount; i++)
+            if (const std::string left = face::kShapes[i]; left.ends_with("Left")) {
+                const std::string right = left.substr(0, left.size() - 4) + "Right";
+                if (target(left) != target(right) || (target(left) != 0 && step->path.rfind("dot", 0) == 0))
+                    sides.push_back({i});
+            }
         // The base outputs: the face shapes in the raw state.
         base_index.assign(kShapeCount, -1);
         if (deps.raw) {
@@ -905,6 +930,16 @@ struct Trainer::Impl {
         return float(q / double(corr.size()));
     }
 
+    // Whether the built-in model clearly saw the take on the other side: the user moved to the wrong one.
+    bool other_side() const {
+        for (const auto &c : sides) {
+            const double vx = c.n * c.sxx - c.sx * c.sx, vy = c.n * c.syy - c.sy * c.sy;
+            if (c.n > 0 && vx > 0.01 * c.n * c.n && vy > 1e-12 && (c.n * c.sxy - c.sx * c.sy) / std::sqrt(vx * vy) < -0.5)
+                return true;
+        }
+        return false;
+    }
+
     void finish_take(uint64_t now) {
         if (!file || !step)
             return;
@@ -925,10 +960,13 @@ struct Trainer::Impl {
                                {"duration_s", routine->step_duration(*step)},
                                {"base", std::any_of(base_index.begin(), base_index.end(), [](int i) { return i >= 0; })},
                                {"base_model", take_base},
-                               {"quality", take_quality()}};
+                               {"quality", take_quality()},
+                               {"other_side", is_builtin(take_base) && other_side()}};
             write_text(set_dir / ("step_" + step->id + ".json"), meta.dump(2));
-            LOG.info("training: recorded %s in set %s (%u frames, quality %.2f)", step->id.c_str(), set.c_str(), samples,
-                     take_quality());
+            LOG.info("training: recorded %s in set %s (%u frames, quality %.2f%s)", step->id.c_str(), set.c_str(), samples,
+                     take_quality(), meta["other_side"] ? ", on the other side" : "");
+            if (meta["other_side"])
+                message = step->label + " was done to the other side; redo it (L in the picture is your own left)";
         }
         refresh_steps();
         next_take(now);
@@ -941,7 +979,8 @@ struct Trainer::Impl {
             queue.clear();
             queue_pos = 0;
             refresh_sets();
-            if (message.empty() || message.find("not kept") == std::string::npos)
+            if (message.empty() || (message.find("not kept") == std::string::npos &&
+                                    message.find("the other side") == std::string::npos))
                 message = "Recording done";
             cue("done");
         }
@@ -1363,6 +1402,25 @@ void Trainer::offer_frames(const std::string &source, const StereoFrame &frames)
             c.syy += y * y;
             c.sxy += x * y;
         }
+    for (auto &c : im.sides) {
+        static const std::vector<size_t> right_of = [] {
+            std::vector<size_t> v(kShapeCount, 0);
+            for (size_t i = 0; i < kShapeCount; i++)
+                if (const std::string n = face::kShapes[i]; n.ends_with("Left"))
+                    v[i] = shape_index(n.substr(0, n.size() - 4) + "Right");
+            return v;
+        }();
+        const size_t l = c.shape, r = right_of[l];
+        const double x = double(base[l]) - base[r], y = double(labels[l]) - labels[r];
+        if (!std::isfinite(x))
+            continue;
+        c.n++;
+        c.sx += x;
+        c.sy += y;
+        c.sxx += x * x;
+        c.syy += y * y;
+        c.sxy += x * y;
+    }
     // The image, resized to kImageSize x kImageSize.
     const Frame &f = *frames.left;
     im.image.resize(size_t(kImageSize) * kImageSize);
@@ -1695,7 +1753,7 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
         const char *left = face::kShapes[l], *right = face::kShapes[r];
         return std::all_of(used.begin(), used.end(), [&](const Step *s) {
             const auto a = s->targets.find(left), b = s->targets.find(right);
-            if (!s->path.empty() && (a != s->targets.end() || b != s->targets.end()))
+            if (s->path.rfind("dot", 0) == 0 && (a != s->targets.end() || b != s->targets.end()))
                 return false;   // The dot moves to each side on its own.
             return (a == s->targets.end() ? 0.0f : a->second) == (b == s->targets.end() ? 0.0f : b->second);
         });

@@ -39,6 +39,9 @@ without extra shapes that were only recorded together with the built-in shape th
   compared as they are and with a fitted range, and the new model needs an error at least 20 % lower.
   The left and right side of a shape are judged together, so that both come from the same model.
 
+Expressions that are nearly always recorded together (the open mouth and the tongue) would be learned as one. The samples
+that show one without the other count more, up to 8 times (`sample_weights()`; `--balance 0` turns it off).
+
 If nothing is left, it fails and the built-in model stays alone. Old takes (128 x 128, 45 labels) can be mixed with new
 ones (224 x 224, all labels): they are scaled up, and new images are blurred to the same detail at random.
 

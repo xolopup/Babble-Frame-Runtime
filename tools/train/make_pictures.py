@@ -319,6 +319,14 @@ def jaw_open(c):
     both(lambda P: c.arrow(P(138, 176), P(138, 262), fixed=True))
 
 
+def jaw_wave(c):
+    """The wide open jaw, with the closed one as a dashed line."""
+    face(c, jaw_dy=58, chin=False, ghost=True)
+    crease(c, out=-2, drop=20)
+    mouth(c, w=45, cy=192, up=52, dn=60, tu=10, tl=13, teeth_u=13, teeth_l=11, tongue_floor=True)
+    both(lambda P: (c.arrow(P(138, 200), P(138, 262), fixed=True), c.arrow(P(138, 200), P(138, 138), fixed=True)))
+
+
 def jaw_left(c):
     face(c, jaw_dx=-42, jaw_dy=6, ghost=True)
     mouth(c, w=44, cx=CX - 9, up=3, dn=9, low_dx=-24, left=(8, 4), teeth_l=6, teeth_u=4)
@@ -345,6 +353,13 @@ def smile(c, sides=(-1, 1)):
     crease(c, sides, out=6, drop=-16)
     mouth(c, w=48, cy=176, left=up if -1 in sides else (-2, 0), right=up if 1 in sides else (-2, 0), tu=10, tl=13)
     both(lambda P: c.arrow(P(106, 178), P(124, 156), P(130, 112), fixed=True), sides)
+
+
+def smile_open(c):
+    face(c, jaw_dy=26, chin=False)
+    crease(c, (-1, 1), out=6, drop=-16)
+    mouth(c, w=50, cy=180, left=(20, -30), right=(20, -30), up=6, dn=40, tu=10, tl=13, teeth_u=13, tongue_floor=True)
+    both(lambda P: c.arrow(P(106, 178), P(124, 156), P(130, 112), fixed=True), (-1, 1))
 
 
 def smile_left(c):
@@ -805,7 +820,7 @@ def tongue_follow_wide(c):
 
 # ---------------------------------------------------------------------------------------------- output
 
-STEPS = ["neutral", "jaw_open", "jaw_left", "jaw_right", "jaw_forward", "mouth_close", "smile", "smile_left",
+STEPS = ["neutral", "jaw_open", "jaw_wave", "jaw_left", "jaw_right", "jaw_forward", "mouth_close", "smile", "smile_open", "smile_left",
          "smile_right", "frown", "frown_left", "frown_right", "dimple", "stretch", "mouth_left", "mouth_right",
          "pucker", "funnel", "press", "roll_upper", "roll_lower", "shrug_upper", "shrug_lower", "upper_up",
          "lower_down", "cheek_puff", "cheek_suck", "sneer", "tongue_out", "tongue_up", "tongue_down", "tongue_left",

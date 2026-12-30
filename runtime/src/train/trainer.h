@@ -21,7 +21,7 @@
 //   release  release_s  relax again, label falls linearly 1 -> 0
 // label(t) * targets[shape] is the expected value of each shape. An extra shape (face::kExtraShapes) without a target
 // follows its base shape, so "Funnel" also means both split funnel shapes.
-// A step with a "path" shows a dot in the hold phase, which the user follows with the tongue: tongueUp, tongueDown,
+// A step with a "dot" path shows a dot in the hold phase, which the user follows with the tongue: tongueUp, tongueDown,
 // tongueLeft and tongueRight are then also multiplied by the dot's position (see dot_at()).
 //
 // ---- Files ------------------------------------------------------------------------------------------------------
@@ -113,7 +113,8 @@ struct Step {
     double hold_s = 2.0;
     std::string group;         // For the lists: "Jaw", "Mouth", "Lips", "Cheeks", "Tongue", "Nose", "Neutral".
     bool optional = false;     // An extra (the one-sided steps): only recorded when the user picks it.
-    std::string path{};        // "" or "dot" / "dot_wide": follow a moving dot with the tongue.
+    // "" or "dot" / "dot_wide": follow a moving dot with the tongue, or "wave": the label goes up and down in the hold.
+    std::string path{};
 };
 
 struct Routine {
@@ -127,8 +128,8 @@ nlohmann::json to_json(const Routine &r);
 std::optional<Routine> routine_from_json(const nlohmann::json &j, std::string *error = nullptr);
 // The label (0..1) of a step at t seconds after the end of its prep, or nullopt outside the recorded part.
 std::optional<float> step_label(const Routine &r, const Step &s, double t);
-// The dot of a step with a path at the same time t: x -1 (left, as in a mirror) .. 1, y -1 (down) .. 1, never outside
-// the unit circle. It rests at the centre outside the hold phase. nullopt without a path.
+// The dot of a step with a dot path at the same time t: x -1 (left, as in a mirror) .. 1, y -1 (down) .. 1, never outside
+// the unit circle. It rests at the centre outside the hold phase. nullopt without one.
 struct Dot {
     float x = 0, y = 0;
 };
@@ -141,12 +142,11 @@ struct StepStatus {
     std::string id, label, group;
     bool recorded = false;
     uint32_t samples = 0;
-    // 0..1: how well the current model already follows this step (low = needs training). -1 for the steps with a dot: the
-    // built-in model is too weak at tongue directions to say anything about the take.
-    float quality = 0;
+    float quality = 0;         // 0..1: how well the current model already follows this step (low = needs training).
     double recorded_at = 0;    // Unix seconds, 0 if not recorded.
     std::string base_model{};  // The face model that ran while it was recorded ("" if not known).
     bool optional = false;     // See Step::optional.
+    bool other_side = false;   // The take went left instead of right, or the other way round: it has to be redone.
 };
 struct SetInfo {
     std::string name;

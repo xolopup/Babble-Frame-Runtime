@@ -864,7 +864,7 @@ int main(int argc, char **argv) {
                     out.camera = cache->camera;
                     out.width = cache->width;
                     out.height = cache->height;
-                    out.gray = cache->gray;
+                    out.gray = cache->gray;   // As the model sees it: the user's left is at the right.
                     out.seq = cache->seq;
                     return true;
                 };
@@ -2068,7 +2068,7 @@ int main(int argc, char **argv) {
                 tv.frames_ok = ts.frames_ok;
                 tv.set = ts.set;
                 for (const auto &s : ts.steps)
-                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality, s.optional});
+                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality, s.optional, s.other_side});
                 tv.correction_ready = ts.correction_ready;
                 tv.correction_active = ts.correction_active;
                 tv.correction_error = ts.correction_error;

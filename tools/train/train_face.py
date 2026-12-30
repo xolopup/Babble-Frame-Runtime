@@ -292,6 +292,27 @@ def split(counts, val_fraction, seed, labels):
     return train_idx, val_idx
 
 
+def sample_weights(labels, share=0.3, limit=8.0):
+    """How often to use each sample. Some expressions are nearly always recorded together: the mouth is open in every
+    tongue step, so "mouth open" alone would already look like "tongue out". The samples that show the one without the
+    other then count more, up to `limit` times, until they are about `share` of the samples with that expression."""
+    import torch
+    on = labels > 0.2
+    weights = torch.ones(labels.shape[0])
+    for a in range(labels.shape[1]):
+        total = int(on[:, a].sum())
+        if total == 0:
+            continue
+        for b in range(labels.shape[1]):
+            apart = on[:, a] & ~on[:, b]
+            n = int(apart.sum())
+            if a == b or n == 0 or n >= share * total:
+                continue
+            boost = min(limit, share * (total - n) / ((1 - share) * n))
+            weights[apart] = weights[apart].clamp(min=boost)
+    return weights
+
+
 # ---- Model -------------------------------------------------------------------------------------------------------
 
 # (out channels, kernel, stride) of each conv block. The last one only reduces the channels: its output is
@@ -378,8 +399,8 @@ def export_onnx(model, width, height, k, path):
 
 # ---- Training ----------------------------------------------------------------------------------------------------
 
-def augment(x, gen, sharpness=1.0):
-    """Random shift (+-5 %), scale (+-6 %), small rotation, brightness / contrast, blur and noise; x in 0..1.
+def augment(x, gen, sharpness=1.0, shift=0.05, zoom=0.06):
+    """Random shift (+-`shift`), scale (+-`zoom`), small rotation, brightness / contrast, blur and noise; x in 0..1.
     sharpness < 1: some takes have smaller images, so others are blurred to that size at random. Else the model could
     tell old and new takes (and so their expressions) apart by the blur."""
     import torch
@@ -395,15 +416,15 @@ def augment(x, gen, sharpness=1.0):
     def u(lo, hi):
         return torch.rand(b, generator=gen) * (hi - lo) + lo
 
-    s = u(0.94, 1.06)
+    s = u(1 - zoom, 1 + zoom)
     a = u(-0.05, 0.05)   # radians, about +-3 degrees
     theta = torch.zeros(b, 2, 3)
     theta[:, 0, 0] = s * torch.cos(a)
     theta[:, 0, 1] = -s * torch.sin(a)
     theta[:, 1, 0] = s * torch.sin(a)
     theta[:, 1, 1] = s * torch.cos(a)
-    theta[:, 0, 2] = u(-0.1, 0.1)
-    theta[:, 1, 2] = u(-0.1, 0.1)
+    theta[:, 0, 2] = u(-2 * shift, 2 * shift)   # The image is 2 units wide.
+    theta[:, 1, 2] = u(-2 * shift, 2 * shift)
     grid = F.affine_grid(theta, list(x.shape), align_corners=False)
     x = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
     mean = x.mean(dim=(1, 2, 3), keepdim=True)
@@ -478,18 +499,24 @@ def train(args):
         p = (step - warmup) / max(1, total_steps - warmup)
         return 0.02 + 0.98 * 0.5 * (1 + math.cos(math.pi * p))
 
+    pool = torch.tensor(train_idx)
+    weights = sample_weights(labels[pool]) if args.balance else torch.ones(len(train_idx))
+    log("balance: %d of %d samples count more, up to %.1f times" % (int((weights > 1).sum()), len(weights), weights.max()))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
     gen = torch.Generator().manual_seed(args.seed)
     best, best_state, val_loss = None, None, None
     for epoch in range(1, args.epochs + 1):
         t0 = time.time()
         model.train()
-        order = random.sample(train_idx, per_epoch)
+        if weights.max() > 1:
+            order = pool[torch.multinomial(weights, per_epoch, replacement=True, generator=gen)].tolist()
+        else:
+            order = random.sample(train_idx, per_epoch)
         total = 0.0
         for x, y in batches(order, args.batch, images, labels):
             if x.shape[0] < 2:
                 continue   # BatchNorm needs more than one sample.
-            x = augment(x, gen, sharpness)
+            x = augment(x, gen, sharpness, args.shift, args.zoom)
             loss = loss_fn(model(x), y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -582,6 +609,9 @@ def main():
                    help="train on this many random samples per epoch, which limits the time (0 = all)")
     p.add_argument("--max-samples", type=int, default=12000,
                    help="use every n-th sample above this many (memory: about 50 kB per sample)")
+    p.add_argument("--balance", type=int, default=1, help="0 = use every sample equally (see sample_weights)")
+    p.add_argument("--shift", type=float, default=0.05, help="augmentation: the largest shift, as a part of the image")
+    p.add_argument("--zoom", type=float, default=0.06, help="augmentation: the largest change of the scale")
     p.add_argument("--nice", type=int, default=10, help="added to the process niceness")
     p.add_argument("--seed", type=int, default=1)
     args = p.parse_args()

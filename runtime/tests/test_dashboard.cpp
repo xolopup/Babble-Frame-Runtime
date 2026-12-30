@@ -928,6 +928,14 @@ TEST_CASE("while a step records, the Train page shows the prompt, a strength bar
     CHECK(at(1110, 460) == 200);
     CHECK(at(780, 300) != 200);
 
+    // It is a mirror: what is at the left of the camera image shows at the right.
+    for (int i = 0; i < 16; i++)
+        cam.gray[i] = i % 4 < 2 ? 250 : 20;
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(at(830, 300) < 60);
+    CHECK(at(1100, 300) > 200);
+    cam.gray.assign(16, 200);
+
     // Every step of the routine has a reference picture, which shows at the left of the camera.
     const std::filesystem::path pictures = std::filesystem::path(BABBLE_RESOURCES_DIR) / "train_pictures";
     view.set_pictures_dir(pictures);

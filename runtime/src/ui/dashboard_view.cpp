@@ -158,7 +158,7 @@ std::string phase_words(const TrainView &t) {
     if (t.phase == "ramp")
         return "Now!";
     if (t.phase == "hold")
-        return "Hold it";
+        return t.dot ? "Follow the dot" : t.step_id == "jaw_wave" ? "Follow the bar" : "Hold it";
     if (t.phase == "release")
         return "Relax again";
     return t.phase;
@@ -175,8 +175,8 @@ Color phase_color(const std::string &phase) {
 }
 
 // The quality is how well the current model follows a step, so a poor step needs training most.
-const char *quality_word(float q) { return q < 0 ? "Recorded" : q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Poor"; }
-Color quality_color(float q) { return q < 0 || q >= 0.7f ? kGreen : q >= 0.4f ? kAmber : kRed; }
+const char *quality_word(float q) { return q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Poor"; }
+Color quality_color(float q) { return q >= 0.7f ? kGreen : q >= 0.4f ? kAmber : kRed; }
 
 }
 
@@ -1412,7 +1412,8 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t, const 
         medium_.draw(c, camera.x + 54, camera.y + kTile / 2 + 9, fit(medium_, "No face camera frames", 24, kTile - 64), 24,
                      kRed);
     } else if (preview && !preview->gray.empty() && preview->width > 0 && preview->height > 0) {
-        // Scale the camera image to the tile with bilinear sampling, and keep its shape.
+        // Scale the camera image to the tile with bilinear sampling, and keep its shape. It is mirrored like the picture
+        // beside it, or the user would move to the wrong side to match the two.
         const float scale = std::min(kTile / float(preview->width), kTile / float(preview->height));
         Image img;
         img.width = std::max(1, int(float(preview->width) * scale));
@@ -1428,7 +1429,7 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t, const 
                 const float fx = sx - float(x0), fy = sy - float(y0);
                 const float top = float(r0[x0]) + (float(r0[x1]) - float(r0[x0])) * fx;
                 const float bottom = float(r1[x0]) + (float(r1[x1]) - float(r1[x0])) * fx;
-                uint8_t *px = &img.rgba[(size_t(y) * img.width + x) * 4];
+                uint8_t *px = &img.rgba[(size_t(y) * img.width + (img.width - 1 - x)) * 4];
                 px[0] = px[1] = px[2] = uint8_t(top + (bottom - top) * fy + 0.5f);
                 px[3] = 255;
             }
@@ -1438,7 +1439,7 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t, const 
         const char *note = "Waiting for the camera\u2026";
         regular_.draw(c, camera.x + (kTile - regular_.measure(note, 22)) / 2, camera.y + kTile / 2 + 8, note, 22, kMuted);
     }
-    caption(camera, "Your camera");
+    caption(camera, "You (like a mirror)");
 
     // The phase is the largest text. The instruction stays at the same place in every phase.
     const float text_w = (picture_ ? picture.x : camera.x) - 20 - tx;
@@ -1570,8 +1571,8 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
         right = rec.x - 14;
         std::string detail = st.optional ? "Optional" : "Not recorded";
         if (st.recorded) {
-            const char *word = quality_word(st.quality);
-            const Color qc = quality_color(st.quality);
+            const char *word = st.other_side ? "Wrong side" : quality_word(st.quality);
+            const Color qc = st.other_side ? kRed : quality_color(st.quality);
             const float pill_w = std::max(70.0f, medium_.measure(word, 18) + 24);
             const Rect pill{right - pill_w, mid - 14, pill_w, 28};
             c.fill_rect(pill, qc.with_alpha(56), 14);

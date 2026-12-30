@@ -23,7 +23,7 @@
         B.$('tp-camera').onerror = () => { if (cameraOn) { camera(false); setTimeout(() => { if (st && st.phase !== 'idle') camera(true); }, 2000); } };
         B.$('tr-missing').onclick = () => act('record_missing', 'Recording the missing steps');
         B.$('tr-poor').onclick = () => {
-            const ids = (st ? st.steps : []).filter((s) => s.recorded && s.quality >= 0 && s.quality < 0.4).map((s) => s.id);
+            const ids = (st ? st.steps : []).filter((s) => s.recorded && (s.other_side || s.quality < 0.4)).map((s) => s.id);
             if (!ids.length) { B.toast('No poor steps'); return; }
             act('record:' + ids.join(','), `Recording ${ids.length} steps again`);
         };
@@ -127,7 +127,7 @@
                 dot.style.top = 50 - st.dot.y * 34.4 + '%';
             }
             B.$('tp-caption').textContent = st.dot ? 'Follow the dot (like a mirror)' : 'Do this (like a mirror)';
-            B.$('tp-phase').textContent = PHASES[st.phase] || st.phase;
+            B.$('tp-phase').textContent = st.phase === 'hold' && st.dot ? 'Follow the dot' : st.phase === 'hold' && st.step_id === 'jaw_wave' ? 'Follow the bar' : PHASES[st.phase] || st.phase;
             B.$('tp-instr').textContent = st.phase === 'relax' || st.phase === 'release' ? 'Relax your face' : st.instruction;
             B.$('tp-step').textContent = st.step_label;
             B.$('tp-queue').textContent = `step ${st.queue_pos} of ${st.queue_len}`;
@@ -172,12 +172,12 @@
                 B.el('button', { class: 'small', disabled: recording, title: all ? 'Record every step of this group' : 'Record every step of this group again (optional steps only if they have a take)',
                     onclick: () => act('record:' + steps.filter((s) => all || !s.optional || s.recorded).map((s) => s.id).join(','), `Recording ${name}`) }, steps.some((s) => s.recorded) ? 'Redo group' : 'Record group')));
             for (const s of steps) {
-                const q = s.quality, qc = q < 0 || q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
+                const q = s.quality, qc = s.other_side ? 'poor' : q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
                 const info = st.routine && st.routine.steps ? st.routine.steps.find((x) => x.id === s.id) : null;
                 g.append(B.el('div', { class: 'train-step', title: info ? info.instruction : s.label },
                     B.el('span', { class: s.recorded ? 'ok' : 'muted' }, s.recorded ? '✓' : '·'),
                     B.el('span', {}, s.label, s.recorded ? B.el('span', { class: 'muted' }, ` ${s.samples} frames`) : s.optional ? B.el('span', { class: 'muted' }, ' optional') : ''),
-                    s.recorded ? B.el('span', { class: 'q ' + qc, title: q < 0 ? 'No score: the built-in model is too weak at tongue directions to judge this take' : 'How well the current model already follows this take (low = the model misses it: worth training, or the take went wrong)' }, q < 0 ? 'recorded' : Math.round(q * 100) + '%') : B.el('span'),
+                    s.recorded ? B.el('span', { class: 'q ' + qc, title: s.other_side ? 'This take went to the other side. Redo it: L in the picture is your own left' : 'How well the current model already follows this take (low = the model misses it: worth training, or the take went wrong)' }, s.other_side ? 'wrong side' : Math.round(q * 100) + '%') : B.el('span'),
                     B.el('button', { class: 'small', disabled: recording, onclick: () => act('record:' + s.id) }, s.recorded ? 'Redo' : 'Record'),
                     B.el('button', { class: 'small danger', disabled: recording || !s.recorded, title: 'Delete this take', onclick: () => act('forget:' + s.id) }, '×')));
             }
