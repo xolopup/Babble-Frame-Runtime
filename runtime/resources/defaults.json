@@ -217,7 +217,7 @@
       "addon_model": "",
       "adapted_model": "face_vit_240_int8.onnx",
       "adapted_head": "",
-      "adapted_cpus": [3],
+      "adapted_cpus": [7],
       "custom": {},
       "roi": [],
       "gain": 1.0,

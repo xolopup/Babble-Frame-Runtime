@@ -158,7 +158,7 @@ std::string phase_words(const TrainView &t) {
     if (t.phase == "ramp")
         return "Now!";
     if (t.phase == "hold")
-        return t.dot ? "Follow the dot" : t.step_id == "jaw_wave" ? "Follow the bar" : "Hold it";
+        return t.dot ? "Follow the dot" : t.step_id == "jaw_wave" ? "Follow the bar" : t.step_id == "talk" ? "Keep talking" : "Hold it";
     if (t.phase == "release")
         return "Relax again";
     return t.phase;

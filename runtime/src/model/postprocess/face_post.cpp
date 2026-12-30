@@ -15,11 +15,16 @@ bool parse_mode(const std::string &s, CalibMode *out) {
 }
 
 Calibration::Calibration(size_t n, CalibMode mode, float seed)
-    : mode_(mode), seed_(seed), range_(n, {0.0f, 1.0f}), max_(n, 0.0f) {}
+    : mode_(mode), seed_(n, seed), range_(n, {0.0f, 1.0f}), max_(n, 0.0f) {}
 
 void Calibration::set_range(size_t i, float min, float max) {
     if (i < range_.size())
         range_[i] = {min, max};
+}
+
+void Calibration::set_seed(size_t i, float seed) {
+    if (i < seed_.size())
+        seed_[i] = seed;
 }
 
 void Calibration::reset() { std::fill(max_.begin(), max_.end(), 0.0f); }
@@ -38,7 +43,7 @@ void Calibration::apply(std::vector<float> &x, bool present) {
         case CalibMode::Auto:
             if (present)
                 max_[i] = std::max(max_[i], v);
-            if (max_[i] > seed_)
+            if (max_[i] > seed_[i])
                 v /= max_[i];
             break;
         }

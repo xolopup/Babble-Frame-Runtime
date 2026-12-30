@@ -18,6 +18,7 @@ class Calibration {
 public:
     Calibration(size_t n, CalibMode mode, float seed = 0.5f);
     void set_range(size_t i, float min, float max);   // This is for the manual mode.
+    void set_seed(size_t i, float seed);              // The lowest value that auto mode takes for full strength.
     // Only frames with present set to true raise the running maximum.
     void apply(std::vector<float> &x, bool present = true);
     void reset();   // Call this for a new session to forget the maxima.
@@ -25,7 +26,7 @@ public:
 
 private:
     CalibMode mode_;
-    float seed_;
+    std::vector<float> seed_;
     std::vector<std::pair<float, float>> range_;
     std::vector<float> max_;
 };

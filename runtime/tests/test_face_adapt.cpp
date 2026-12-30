@@ -223,6 +223,50 @@ TEST_CASE("adapting: weak expressions reach full strength, new shapes are learne
     CHECK_FALSE(train::adapt_head(base, d));   // Only a relaxed face.
 }
 
+TEST_CASE("adapting: talking teaches that the tongue is in, and nothing about the other shapes") {
+    const face::FaceHead base = fake_head();
+    const size_t out = shape("tongueOut"), jaw = shape("jawOpen");
+    const auto make = [&](bool talk) {
+        train::AdaptData d;
+        d.features = kFeatures;
+        d.shapes.assign(face::kShapes.begin(), face::kShapes.end());
+        const size_t S = d.shapes.size();
+        for (int i = 0; i < 900; i++) {
+            const float v = float(i % 10) / 9;
+            std::vector<float> x(train::kShapeCount, 0.0f), y(S, 0.0f);
+            if (i % 3 == 0)
+                x[out] = v, y[out] = v;
+            else if (i % 3 == 1)
+                x[jaw] = v, y[jaw] = v;
+            else   // The tongue shows, between funnelled lips. The labels are all 0, though the jaw moves.
+                x[jaw] = v, x[out] = 0.8f * v, x[shape("mouthFunnel")] = v;
+            if (i % 3 == 2 && !talk)
+                continue;
+            const auto f = spread(x);
+            d.x.insert(d.x.end(), f.begin(), f.end());
+            d.y.insert(d.y.end(), y.begin(), y.end());
+            d.tongue_only.push_back(i % 3 == 2);
+        }
+        return d;
+    };
+    const auto at = [&](const face::FaceHead &h, const std::vector<float> &x, const char *name) {
+        std::vector<float> o(h.outputs.size());
+        h.apply(spread(x).data(), o.data());
+        return o[size_t(std::find(h.outputs.begin(), h.outputs.end(), name) - h.outputs.begin())];
+    };
+    std::vector<float> speech(train::kShapeCount, 0.0f), tongue = speech;
+    speech[jaw] = speech[shape("mouthFunnel")] = 1, speech[out] = 0.8f;
+    tongue[out] = 1;
+    const auto without = train::adapt_head(base, make(false)), with = train::adapt_head(base, make(true));
+    REQUIRE(without);
+    REQUIRE(with);
+    CHECK(at(*without, speech, "tongueOut") > 0.4f);
+    CHECK(at(*with, speech, "tongueOut") < 0.2f);
+    CHECK(at(*with, tongue, "tongueOut") > 0.8f);
+    CHECK(at(*with, speech, "jawOpen") > 0.8f);
+    CHECK(train::head_error(*with, make(true)) < 0.1f);
+}
+
 TEST_CASE("training: takes are checked with both models, and adapting makes a model for the library") {
     const fs::path data = temp_dir("train");
     std::atomic<int> runs{0};

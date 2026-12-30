@@ -327,6 +327,17 @@ def jaw_wave(c):
     both(lambda P: (c.arrow(P(138, 200), P(138, 262), fixed=True), c.arrow(P(138, 200), P(138, 138), fixed=True)))
 
 
+def talk(c):
+    """A half open mouth and a speech bubble."""
+    face(c, jaw_dy=18, chin=False)
+    mouth(c, w=44, cy=152, up=14, dn=18, teeth_u=9, tu=10, tl=13)
+    c.curve([(190, 80), (190, 50), (234, 46), (278, 50), (278, 80), (278, 110), (234, 114), (216, 112)], SOFT, 4)
+    c.line([(216, 112), (194, 130), (200, 106)], SOFT, 4)
+    c.curve([(200, 106), (190, 98), (190, 80)], SOFT, 4)
+    for x in (214, 234, 254):
+        c.line([(x, 80), (x + 1, 80)], SOFT, 9)
+
+
 def jaw_left(c):
     face(c, jaw_dx=-42, jaw_dy=6, ghost=True)
     mouth(c, w=44, cx=CX - 9, up=3, dn=9, low_dx=-24, left=(8, 4), teeth_l=6, teeth_u=4)
@@ -820,7 +831,7 @@ def tongue_follow_wide(c):
 
 # ---------------------------------------------------------------------------------------------- output
 
-STEPS = ["neutral", "jaw_open", "jaw_wave", "jaw_left", "jaw_right", "jaw_forward", "mouth_close", "smile", "smile_open", "smile_left",
+STEPS = ["neutral", "jaw_open", "jaw_wave", "talk", "jaw_left", "jaw_right", "jaw_forward", "mouth_close", "smile", "smile_open", "smile_left",
          "smile_right", "frown", "frown_left", "frown_right", "dimple", "stretch", "mouth_left", "mouth_right",
          "pucker", "funnel", "press", "roll_upper", "roll_lower", "shrug_upper", "shrug_lower", "upper_up",
          "lower_down", "cheek_puff", "cheek_suck", "sneer", "tongue_out", "tongue_up", "tongue_down", "tongue_left",

@@ -130,7 +130,7 @@
                 dot.style.top = 50 - st.dot.y * 34.4 + '%';
             }
             B.$('tp-caption').textContent = st.dot ? 'Follow the dot (like a mirror)' : 'Do this (like a mirror)';
-            B.$('tp-phase').textContent = st.phase === 'hold' && st.dot ? 'Follow the dot' : st.phase === 'hold' && st.step_id === 'jaw_wave' ? 'Follow the bar' : PHASES[st.phase] || st.phase;
+            B.$('tp-phase').textContent = st.phase === 'hold' && st.dot ? 'Follow the dot' : st.phase === 'hold' && st.step_id === 'jaw_wave' ? 'Follow the bar' : st.phase === 'hold' && st.step_id === 'talk' ? 'Keep talking' : PHASES[st.phase] || st.phase;
             B.$('tp-instr').textContent = st.phase === 'relax' || st.phase === 'release' ? 'Relax your face' : st.instruction;
             B.$('tp-step').textContent = st.step_label;
             B.$('tp-queue').textContent = `step ${st.queue_pos} of ${st.queue_len}`;

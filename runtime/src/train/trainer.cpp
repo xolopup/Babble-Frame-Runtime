@@ -124,6 +124,10 @@ Routine default_routine() {
     step("jaw_wave", "Jaw", "Open and close", "Slowly open and close your mouth with the bar. Keep your tongue inside",
          {{"jawOpen", 1}}, 12.0);
     r.steps.back().path = "wave";
+    // Talking shows the tongue behind the teeth for moments, which no held step does.
+    step("talk", "Neutral", "Talk", "Count out loud from one to thirty, as you normally talk. Do not stick your tongue out",
+         {}, 24.0);
+    r.steps.back().path = "talk";
     step("jaw_left", "Jaw", "Jaw left", "Slide your jaw to the left", {{"jawLeft", 1}});
     step("jaw_right", "Jaw", "Jaw right", "Slide your jaw to the right", {{"jawRight", 1}});
     step("jaw_forward", "Jaw", "Jaw forward", "Push your jaw forward", {{"jawForward", 1}});
@@ -263,7 +267,8 @@ std::optional<Routine> routine_from_json(const json &j, std::string *error) {
             st.group = s.value("group", "Other");
             st.optional = s.value("optional", false);
             st.path = s.value("path", "");
-            if (!st.path.empty() && st.path != "dot" && st.path != "dot_wide" && st.path != "wave")
+            if (!st.path.empty() && st.path != "dot" && st.path != "dot_wide" && st.path != "wave" &&
+                st.path != "talk")
                 return fail("routine step " + st.id + ": unknown path " + st.path);
             const json targets = s.value("targets", json::object());   // Named: items() would dangle on a temporary.
             for (const auto &[k, v] : targets.items()) {
@@ -836,6 +841,7 @@ struct Trainer::Impl {
             }
             data.x.insert(data.x.end(), take.x.begin(), take.x.end());
             data.y.insert(data.y.end(), take.y.begin(), take.y.end());
+            data.tongue_only.insert(data.tongue_only.end(), take.size, todo[i].path == "talk");
             used.push_back(todo[i].id);
         }
         std::optional<face::FaceHead> result;
@@ -1897,7 +1903,7 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
     std::vector<const Step *> used;
     size_t personal_takes = 0;
     for (const auto &st : routine_.steps) {
-        if (!fs::exists(dir / ("step_" + st.id + ".bin")))
+        if (!fs::exists(dir / ("step_" + st.id + ".bin")) || st.path == "talk")   // Only part of its labels is known.
             continue;
         if (is_builtin(read_object(dir / ("step_" + st.id + ".json")).value("base_model", "")))
             used.push_back(&st);

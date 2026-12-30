@@ -68,7 +68,10 @@ def read_session(session_dir):
     for name, base in (s.get("extra_base") or {}).items():
         if name in shapes and base in shapes:
             parents[shapes.index(name)] = shapes.index(base)
-    return {"shapes": shapes, "width": width, "height": height, "parents": parents}
+    # In a take of talking, only the tongue labels are known.
+    steps = (s.get("routine") or {}).get("steps") or []
+    talk = {"step_%s.bin" % x.get("id") for x in steps if isinstance(x, dict) and x.get("path") == "talk"}
+    return {"shapes": shapes, "width": width, "height": height, "parents": parents, "talk": talk}
 
 
 def read_header(path):
@@ -137,6 +140,7 @@ def read_step(path, sess, stride):
 def load_samples(session_dir, sess, max_samples):
     import torch
     files = sorted(glob.glob(os.path.join(session_dir, "step_*.bin")))
+    files = [p for p in files if os.path.basename(p) not in sess["talk"]]
     if not files:
         raise TrainError("no recorded steps (step_*.bin) in %s" % session_dir)
     n_of, scale = [], 1.0

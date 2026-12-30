@@ -356,7 +356,7 @@ std::optional<face::FaceHead> adapt_head(const face::FaceHead &base, const Adapt
                         out[k] += h.p[r * K + k] * y[r];
                 }
                 for (size_t k = 0; k < C; k++)
-                    out[k] = scale * (out[k] - label[cover[k]]);
+                    out[k] = data.known(i, cover[k]) ? scale * (out[k] - label[cover[k]]) : 0.0f;
                 for (size_t r = 0; r < h.rows; r++) {
                     float g = 0;
                     for (size_t k = 0; k < C; k++)
@@ -393,13 +393,17 @@ float head_error(const face::FaceHead &head, const AdaptData &data) {
     if (pairs.empty() || head.features != data.features)
         return 0;
     double sum = 0;
+    size_t count = 0;
     std::vector<float> out(K);
     for (size_t i = 0; i < n; i++) {
         head.apply(&data.x[i * data.features], out.data());
         for (const auto &[k, s] : pairs)
-            sum += std::fabs(out[k] - data.y[i * S + s]);
+            if (data.known(i, s)) {
+                sum += std::fabs(out[k] - data.y[i * S + s]);
+                count++;
+            }
     }
-    return float(sum / double(n * pairs.size()));
+    return count ? float(sum / double(count)) : 0.0f;
 }
 
 }

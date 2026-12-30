@@ -113,7 +113,8 @@ struct Step {
     double hold_s = 2.0;
     std::string group;         // For the lists: "Jaw", "Mouth", "Lips", "Cheeks", "Tongue", "Nose", "Neutral".
     bool optional = false;     // An extra (the one-sided steps): only recorded when the user picks it.
-    // "" or "dot" / "dot_wide": follow a moving dot with the tongue, or "wave": the label goes up and down in the hold.
+    // "" or "dot" / "dot_wide": follow a moving dot with the tongue, or "wave": the label goes up and down in the hold,
+    // or "talk": the user talks. Only its tongue labels count (the tongue is in); the other shapes are not known.
     std::string path{};
 };
 

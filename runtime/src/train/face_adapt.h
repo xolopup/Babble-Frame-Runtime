@@ -58,6 +58,11 @@ struct AdaptData {
     std::vector<std::string> shapes;   // The label names.
     std::vector<float> x;              // n * features
     std::vector<float> y;              // n * shapes.size()
+    // n values, or empty: 1 = only the labels of the tongue shapes are known (a take of talking).
+    std::vector<uint8_t> tongue_only;
+    bool known(size_t i, size_t shape) const {
+        return i >= tongue_only.size() || !tongue_only[i] || shapes[shape].starts_with("tongue");
+    }
     size_t size() const { return features ? x.size() / features : 0; }
 };
 

@@ -9,6 +9,8 @@
 #include "model/image_ops.h"
 #include "model/onnx_runner.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -126,8 +128,11 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
     if (ext == ".onnx") {
         auto r = std::make_unique<OnnxRunner>();
         if (m->head) {
-            const auto cpus = cfg_.value("adapted_cpus", std::vector<int>{});
-            r->set_threads(1 + int(cpus.size()), cpus);
+            auto cpus = cfg_.value("adapted_cpus", std::vector<int>{});
+            const int threads = 1 + int(cpus.size());
+            const long have = sysconf(_SC_NPROCESSORS_CONF);
+            std::erase_if(cpus, [&](int c) { return c < 0 || c >= have; });
+            r->set_threads(threads, cpus);
         }
         if (!r->load(file))
             return fail(file.filename().string() + ": " + r->error());
@@ -212,6 +217,12 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
         mode = face::CalibMode::Raw;   // It learned the user's own full range.
     m->calibration = m->head ? std::make_unique<face::Calibration>(n, mode, m->head->seed)
                              : std::make_unique<face::Calibration>(n, mode);
+    // A short glimpse of the tongue while talking is no full tongue out. Only a clear one sets the strength.
+    if (m->head)
+        for (size_t i = 0; i < n; i++)
+            for (const char *s : {"tongueOut", "tongueUp", "tongueDown", "tongueLeft", "tongueRight"})
+                if (m->names[i] == s)
+                    m->calibration->set_seed(i, std::max(m->head->seed, 0.7f));
     const auto ranges = cal.value("ranges", nlohmann::json::object());
     for (size_t i = 0; i < n; i++) {
         const auto r = ranges.find(m->names[i]);

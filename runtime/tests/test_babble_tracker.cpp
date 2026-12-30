@@ -378,6 +378,14 @@ TEST_CASE("face calibration: auto scales by the session maximum, raw and manual 
     a.apply(x);
     CHECK(x[1] == doctest::Approx(0.4f));   // The reset removed the old maximum.
 
+    // An own seed: a weak value stays weak until a clear one was seen.
+    face::Calibration seeded(2, face::CalibMode::Auto, 0.3f);
+    seeded.set_seed(1, 0.7f);
+    std::vector<float> weak = {0.4f, 0.4f};
+    seeded.apply(weak);
+    CHECK(weak[0] == doctest::Approx(1.0f));
+    CHECK(weak[1] == doctest::Approx(0.4f));
+
     face::Calibration raw(1, face::CalibMode::Raw);
     x = {1.4f};
     raw.apply(x);
