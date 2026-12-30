@@ -436,9 +436,9 @@
         "id": "/pipelines/face/model_source",
         "page": "mouth",
         "label": "Face Model",
-        "hint": "Built-in is the Babble face model. Custom runs your own .onnx or .pte model from the models folder (choose it in the tuning web UI).",
-        "options": ["builtin", "custom"],
-        "labels": ["Built-in", "Custom"]
+        "hint": "Built-in is the Babble face model. My Face is the one from Adapt to My Face (Train Face). Custom runs your own .onnx or .pte model from the models folder (choose it in the tuning web UI).",
+        "options": ["builtin", "adapted", "custom"],
+        "labels": ["Built-in", "My Face", "Custom"]
       },
       {
         "id": "/sources/eye/rate_divisor",
