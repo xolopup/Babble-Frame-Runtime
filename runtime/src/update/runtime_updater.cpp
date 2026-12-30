@@ -40,10 +40,19 @@ const char *to_string(RuntimeUpdater::State s) {
     return "?";
 }
 
+bool marked_broken(const std::string &notes) {
+    const std::string word = "broken:";
+    size_t at = notes.find_first_not_of(" \t\r\n>*_#");
+    if (at == std::string::npos || notes.size() - at < word.size())
+        return false;
+    return std::equal(word.begin(), word.end(), notes.begin() + long(at),
+                      [](char a, char b) { return a == tolower(static_cast<unsigned char>(b)); });
+}
+
 std::optional<RuntimeRelease> pick_update(const json &api, const Version &current, bool prereleases) {
     std::optional<RuntimeRelease> best;
     for (const auto &r : capture::parse_releases(api)) {
-        if (r.draft || (r.prerelease && !prereleases))
+        if (r.draft || (r.prerelease && !prereleases) || marked_broken(r.notes))
             continue;
         const auto v = parse_version(r.tag);
         if (!v || *v <= current || (best && *v <= best->version))
@@ -152,40 +161,55 @@ void RuntimeUpdater::set(State s, std::string detail) {
         snap_.progress = 0;
 }
 
+bool RuntimeUpdater::refresh(std::string *err) {
+    std::string body;
+    if (!curl::fetch(api_url_, &body, err))
+        return false;
+    const json api = json::parse(body, nullptr, false);
+    if (api.is_discarded() || !api.is_array()) {
+        *err = "unexpected reply from the releases API";
+        return false;
+    }
+    latest_ = pick_update(api, *current_, prereleases_);
+    if (latest_) {
+        std::lock_guard<std::mutex> lock(snap_mutex_);
+        snap_.latest = spaced(latest_->tag);
+    }
+    return true;
+}
+
 void RuntimeUpdater::do_check() {
     if (snapshot().state == State::Installed)
         return;   // The update waits for SteamVR to restart.
     set(State::Checking);
-    // Do not show a "failed" pill for a failed check, and keep the result of the last check.
-    auto give_up = [&](const std::string &why) {
-        LOG.warn("update: check failed: %s", why.c_str());
-        set(latest_ ? State::Available : State::Idle, "update check failed: " + why);
-    };
-    std::string body, err;
-    if (!curl::fetch(api_url_, &body, &err))
-        return give_up(err);
-    const json api = json::parse(body, nullptr, false);
-    if (api.is_discarded() || !api.is_array())
-        return give_up("unexpected reply from the releases API");
-    latest_ = pick_update(api, *current_, prereleases_);
+    std::string err;
+    if (!refresh(&err)) {
+        // Do not show a "failed" pill for a failed check, and keep the result of the last check.
+        LOG.warn("update: check failed: %s", err.c_str());
+        set(latest_ ? State::Available : State::Idle, "update check failed: " + err);
+        return;
+    }
     if (!latest_) {
         set(State::UpToDate);
         LOG.info("update: %s is the newest", options_.version.c_str());
         return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(snap_mutex_);
-        snap_.latest = spaced(latest_->tag);
     }
     set(State::Available);
     LOG.info("update: %s is available (running %s)", latest_->tag.c_str(), options_.version.c_str());
 }
 
 void RuntimeUpdater::do_install() {
+    // The last check can be hours old, so look again. A newer release can be out, or this one marked as broken.
+    set(State::Downloading);
+    std::string err;
+    if (!refresh(&err)) {
+        LOG.error("update: could not look for the newest version: %s", err.c_str());
+        return set(State::Failed, "couldn't look for the newest version: " + err);
+    }
     if (!latest_) {
-        do_check();
-        if (!latest_)
-            return;
+        set(State::UpToDate);
+        LOG.info("update: %s is the newest", options_.version.c_str());
+        return;
     }
     const RuntimeRelease r = *latest_;
     // Put the work folder next to the install so that it is on the same filesystem.
@@ -200,10 +224,8 @@ void RuntimeUpdater::do_install() {
         LOG.error("update: installing %s failed: %s", r.tag.c_str(), why.c_str());
         set(State::Failed, why);
     };
-    set(State::Downloading);
     LOG.info("update: downloading %s", r.tarball.name.c_str());
     const fs::path tarball = work / r.tarball.name;
-    std::string err;
     const bool ok = curl::download(
         r.tarball.url, r.tarball.size, tarball, &err,
         [this] { return cancel_ || [&] { std::lock_guard<std::mutex> l(mutex_); return stop_; }(); },

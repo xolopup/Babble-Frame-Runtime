@@ -11,8 +11,8 @@
 #   --no-restart   don't restart SteamVR; the new build loads on its next start
 #
 # Picks the newest stable release (the newest prerelease while there is no
-# stable one yet), downloads its tarball, checks it against the release's
-# .sha256, and runs the install.sh inside it: no sudo, nothing outside your
+# stable one yet), skips releases whose notes start with "Broken:", downloads
+# its tarball, checks it against the release's .sha256, and runs the install.sh inside it: no sudo, nothing outside your
 # home folder. Updates after that come from the Babble tab in the SteamVR
 # dashboard. BABBLE_REPO (owner/name or https://github.com/owner/name) and
 # BABBLE_API_URL override where releases come from.
@@ -63,6 +63,9 @@ for r in releases if isinstance(releases, list) else []:
     tag = r.get("tag_name", "")
     m = re.fullmatch(r"V(\d+)\.(\d+)[- ](Alpha|Beta|RC|Release)(?:[- ](\d+))?", tag)
     if r.get("draft") or not m:
+        continue
+    # Same rule as marked_broken() in the runtime. --version still installs such a release.
+    if not want and re.match(r"[\s>*_#]*broken:", r.get("body") or "", re.I):
         continue
     assets = {a.get("name"): a.get("browser_download_url") for a in r.get("assets", [])}
     name = f"babble-frame-runtime.linuxarm64.{tag}.tar.xz"

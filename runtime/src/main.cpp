@@ -1930,7 +1930,7 @@ int main(int argc, char **argv) {
                 case U::Available: updater.install(); break;
                 case U::Downloading: updater.cancel(); break;
                 case U::Installed: updater.restart_steamvr(); break;
-                case U::Failed: updater.install(); break;   // This checks again first if no release was found.
+                case U::Failed: updater.install(); break;   // This looks for the newest release again.
                 default: break;
                 }
             }

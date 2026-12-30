@@ -17,6 +17,8 @@ std::vector<Release> parse_releases(const json &api) {
         Release rel;
         rel.tag = r.value("tag_name", "");
         rel.name = r.value("name", rel.tag);
+        if (const auto body = r.find("body"); body != r.end() && body->is_string())   // It is null without notes.
+            rel.notes = body->get<std::string>();
         rel.draft = r.value("draft", false);
         rel.prerelease = r.value("prerelease", false);
         for (const auto &a : r.value("assets", json::array())) {

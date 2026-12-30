@@ -25,7 +25,11 @@ struct RuntimeRelease {
     capture::Asset tarball, sha256;
 };
 
-// Returns the newest release that is newer than `current`, and never returns a draft.
+// Returns true if the release notes start with "Broken:" (Markdown quote, bold and heading marks do not count). Write
+// that on the page of a bad release, and no headset installs it any more. tools/get.sh has the same rule.
+bool marked_broken(const std::string &notes);
+
+// Returns the newest release that is newer than `current`, and never returns a draft or a release marked as broken.
 std::optional<RuntimeRelease> pick_update(const nlohmann::json &api, const Version &current, bool prereleases);
 
 // Checks GitHub for runtime releases and installs a newer release on its own thread for installs from tools/install.sh.
@@ -50,7 +54,7 @@ public:
 
     void start();
     void check();
-    void install();   // Installs the newer release that the last check found.
+    void install();   // Looks for the newest release again and installs it, which can be newer than latest.
     void cancel();    // Stops a download.
     // Restarts SteamVR and this runtime to load an installed update.
     void restart_steamvr();
@@ -64,6 +68,7 @@ public:
 private:
     enum class Request { Check, Install };
     void run();
+    bool refresh(std::string *err);   // Gets the newest release into latest_.
     void do_check();
     void do_install();
     void set(State s, std::string detail = "");

@@ -16,6 +16,7 @@ struct Asset {
 
 struct Release {
     std::string tag, name;
+    std::string notes;   // The text of the release page.
     bool draft = false, prerelease = false;
     std::vector<Asset> assets;
 };

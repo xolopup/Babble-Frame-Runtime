@@ -89,6 +89,21 @@ TEST_CASE("runtime updates: the newest newer release with a Steam Frame build") 
     CHECK(pick_update(shuffled, alpha4, false)->tag == "V1.0-Release");
 }
 
+TEST_CASE("runtime updates: a release marked as broken is never offered") {
+    for (const char *yes : {"Broken: crashes", "> **Broken: do not install this version.** Use the next one.",
+                            "\r\n## BROKEN: x"})
+        CHECK_MESSAGE(marked_broken(yes), yes);
+    for (const char *no : {"", "> **", "Broken", "Fixed the broken: button", "**Full Changelog**: https://example"})
+        CHECK_MESSAGE(!marked_broken(no), no);
+    json bad = release("V1.4-Beta-7", false, true), good = release("V1.4-Beta-6", false, true);
+    good["body"] = nullptr;   // GitHub sends null for a release without notes.
+    const Version beta5 = *parse_version("V1.4 Beta 5");
+    CHECK(pick_update(json::array({bad, good}), beta5, true)->tag == "V1.4-Beta-7");
+    bad["body"] = "> **Broken: do not install this version.**";
+    CHECK(pick_update(json::array({bad, good}), beta5, true)->tag == "V1.4-Beta-6");
+    CHECK_FALSE(pick_update(json::array({bad}), beta5, true));
+}
+
 TEST_CASE("runtime updates: only release builds that install.sh put in place") {
     const fs::path root = fs::temp_directory_path() / ("babble_upd_kind_" + std::to_string(getpid())) / "babble";
     fs::remove_all(root.parent_path());
@@ -117,18 +132,24 @@ TEST_CASE("runtime updates: download, check and run the release's install.sh fro
     // This fake install.sh records how the updater called it.
     write(pkg / "install.sh", "#!/bin/bash\necho \"args: $*\" > \"$3/installed-by-update\"\necho done\n");
     write(pkg / "babble" / "driver.vrdrivermanifest", "{}");
-    const std::string tag = "V1.0-Alpha-5", name = "babble-frame-runtime.linuxarm64." + tag + ".tar.xz";
+    std::string tag, name;
     fs::create_directories(rel);
-    REQUIRE(Process::run({"tar", "-cJf", (rel / name).string(), "-C", pkg.string(), "install.sh", "babble"}, nullptr,
-                         nullptr, 20000) == 0);
-    auto publish = [&](const std::string &digest) {
+    auto build = [&](const std::string &t) {
+        tag = t;
+        name = "babble-frame-runtime.linuxarm64." + tag + ".tar.xz";
+        REQUIRE(Process::run({"tar", "-cJf", (rel / name).string(), "-C", pkg.string(), "install.sh", "babble"},
+                             nullptr, nullptr, 20000) == 0);
+    };
+    build("V1.0-Alpha-5");
+    auto publish = [&](const std::string &digest, const std::string &notes = "") {
         write(rel / (name + ".sha256"), digest + "  " + name + "\n");
         json assets = json::array();
         for (const auto &n : {name, name + ".sha256"})
             assets.push_back({{"name", n}, {"browser_download_url", "file://" + (rel / n).string()},
                               {"size", fs::file_size(rel / n)}});
         write(rel / "releases.json",
-              json::array({{{"tag_name", tag}, {"draft", false}, {"prerelease", true}, {"assets", assets}}}).dump());
+              json::array({{{"tag_name", tag}, {"draft", false}, {"prerelease", true}, {"assets", assets},
+                            {"body", notes}}}).dump());
     };
     const json cfg = {{"api_url", "file://" + (rel / "releases.json").string()}};
     const RuntimeUpdater::Options o{"V1.0 Alpha 4", false, root};
@@ -150,8 +171,29 @@ TEST_CASE("runtime updates: download, check and run the release's install.sh fro
     up.check();
     REQUIRE(wait_for([&] { return up.snapshot().state == RuntimeUpdater::State::Available; }));
     CHECK(up.snapshot().latest == "V1.0 Alpha 5");
+
+    // The release is marked as broken after the check: the button installs nothing.
+    publish(*Sha256::file_hex(rel / name), "> **Broken: crashes at every start.**");
+    up.install();
+    REQUIRE(wait_for([&] { return up.snapshot().state == RuntimeUpdater::State::UpToDate; }));
+    CHECK_FALSE(fs::exists(root / "installed-by-update"));
+
+    publish(*Sha256::file_hex(rel / name));
+    up.check();
+    REQUIRE(wait_for([&] { return up.snapshot().state == RuntimeUpdater::State::Available; }));
+    // Without an answer from the releases page, the button does not install the old result.
+    fs::rename(rel / "releases.json", rel / "gone.json");
+    up.install();
+    REQUIRE(wait_for([&] { return up.snapshot().state == RuntimeUpdater::State::Failed; }));
+    CHECK(up.snapshot().detail.find("newest version") != std::string::npos);
+    CHECK_FALSE(fs::exists(root / "installed-by-update"));
+
+    // A newer release comes out after the check: the button installs that one.
+    build("V1.0-Alpha-6");
+    publish(*Sha256::file_hex(rel / name));
     up.install();
     REQUIRE(wait_for([&] { return up.snapshot().state == RuntimeUpdater::State::Installed; }));
+    CHECK(up.snapshot().latest == "V1.0 Alpha 6");
     std::ifstream f(root / "installed-by-update");
     std::string line;
     std::getline(f, line);
