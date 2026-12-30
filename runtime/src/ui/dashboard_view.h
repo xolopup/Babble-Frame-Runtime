@@ -160,13 +160,14 @@ struct TrainStep {
     bool recorded = false;
     uint32_t samples = 0;
     float quality = 0;   // 0..1
+    bool optional = false;   // An extra step, which "Record All" and "Record Missing" leave out.
     bool operator==(const TrainStep &) const = default;
 };
 struct TrainView {
     bool available = false;   // False hides the Train button on the front page.
     // "idle", "prep", "relax", "ramp", "hold" or "release".
     std::string phase = "idle";
-    std::string step_label, instruction;
+    std::string step_id, step_label, instruction;   // The id also names the reference picture.
     float phase_left_s = 0;
     float label = 0;               // 0..1, the expression strength to follow now.
     size_t queue_pos = 0, queue_len = 0;   // queue_pos is 0 for the first step of the queue.
@@ -216,7 +217,7 @@ struct Status {
     std::map<std::string, std::string> choice_hints{};
     CaptureRow capture{};
     UpdateNotice update{};
-    const CameraPreview *preview = nullptr;   // The camera preview while the camera options page shows.
+    const CameraPreview *preview = nullptr;   // While the camera options page shows or a training step records.
     // The data for the Outputs page, where pc_address "" means automatic.
     std::vector<OutputModule> outputs{};
     std::string pc_address{}, output_error{};
@@ -263,6 +264,8 @@ public:
 
     bool load_fonts(const std::filesystem::path &dir);   // Loads NotoSans-Regular.ttf and NotoSans-Medium.ttf.
     bool load_icons(const std::filesystem::path &dir);   // Loads the optional logo PNG files.
+    // The folder with the reference pictures of the training steps, <step id>.png. A picture loads when it shows.
+    void set_pictures_dir(const std::filesystem::path &dir) { pictures_dir_ = dir; }
 
     // Draws the current page, with hover effects at pointer in canvas pixels from the top left.
     void render(Canvas &c, const Status &status, const std::vector<Choice> &choices, std::optional<Point> pointer);
@@ -337,7 +340,7 @@ private:
     void render_diagnostics(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_outputs(Canvas &c, const Status &s);
     void render_train(Canvas &c, const Status &s);
-    void render_train_recording(Canvas &c, const TrainView &t);
+    void render_train_recording(Canvas &c, const TrainView &t, const CameraPreview *preview);
     void render_train_steps(Canvas &c, const TrainView &t, float x, float w);
     void render_train_panel(Canvas &c, const TrainView &t, float x, float w);
     void train_hit(const Rect &r, std::string action);
@@ -390,6 +393,9 @@ private:
     Font regular_, medium_;
     std::optional<Image> logo_small_, logo_thumb_;
     std::array<std::optional<Image>, size_t(Icon::Count)> icons_{};
+    std::filesystem::path pictures_dir_;
+    std::string picture_id_;            // The training step that picture_ belongs to.
+    std::optional<Image> picture_;
     std::vector<Hit> hits_;
     std::optional<Point> pointer_;
 };

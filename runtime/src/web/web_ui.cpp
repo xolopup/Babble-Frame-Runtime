@@ -523,6 +523,24 @@ bool WebUi::Impl::handle_api(Conn &c, const Request &r) {
             return reply_json(c, r, 400, error_json(err));
         return reply_json(c, r, 200, {{"ok", true}});
     }
+    // The reference picture of a training step: /api/train/picture/<step id>.png
+    if (p.rfind("/api/train/picture/", 0) == 0) {
+        if (!get)
+            return method_not_allowed();
+        const std::string name = p.substr(19);
+        const bool ok = name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0 &&
+                        std::all_of(name.begin(), name.end() - 4, [](unsigned char ch) {
+                            return std::islower(ch) || std::isdigit(ch) || ch == '_';
+                        });
+        std::ifstream in;
+        if (ok && !deps.pictures_dir.empty())
+            in.open(deps.pictures_dir / name, std::ios::binary);
+        if (!in.is_open() || !in)
+            return reply_json(c, r, 404, error_json("no such picture"));
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return reply(c, r, 200, "image/png", ss.str(), {{"Cache-Control", "max-age=3600"}});
+    }
     if (p == "/api/eyecal") {
         if (!deps.eyecal_status || !deps.train_action)
             return unavailable(c, r, "eye calibration");

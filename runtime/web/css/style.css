@@ -263,6 +263,11 @@ pre.box { background: var(--input); border: 1px solid var(--line); border-radius
 td.skip { color: var(--warn); }
 
 /* Personal face training */
+.train-views { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.train-views figure { margin: 0; text-align: center; color: var(--muted); font-size: 12px; }
+.train-views figure[hidden] { display: none; }
+.train-views img { display: block; width: 280px; height: 280px; object-fit: contain; border-radius: 8px;
+    background: #1f2430; margin-bottom: 4px; }   /* The pictures have light lines, so they need a dark tile. */
 .train-card { text-align: center; padding: 10px 6px; }
 .train-phase { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .train-instr { font-size: 30px; font-weight: 600; margin: 8px 0; line-height: 1.25; text-wrap: balance; }

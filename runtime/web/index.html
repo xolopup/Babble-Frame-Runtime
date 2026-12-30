@@ -194,6 +194,10 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
 <section class="page" id="page-train">
   <div class="panel" id="train-unavailable" hidden><div class="empty">Training is not available in this runtime (no face pipeline).</div></div>
   <div class="panel" id="train-prompt" hidden>
+    <div class="train-views">
+      <figure id="tp-picture-box"><img id="tp-picture" alt=""><figcaption>Do this (like a mirror)</figcaption></figure>
+      <figure id="tp-camera-box" hidden><img id="tp-camera" alt="Your face camera"><figcaption>Your camera</figcaption></figure>
+    </div>
     <div class="train-card">
       <div class="train-phase" id="tp-phase"></div>
       <div class="train-instr" id="tp-instr"></div>
@@ -201,6 +205,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
       <div class="train-bar"><i id="tp-bar"></i></div>
       <div class="train-warn" id="tp-frames" hidden>No face camera frames: is the face tracker on and the headset worn?</div>
       <div class="row" style="justify-content:center;margin-top:10px">
+        <button id="tp-skip" title="Go on with the next step; an earlier take of this one is kept">Skip</button>
         <button id="tp-stop" class="danger">Stop</button>
         <label class="check"><input type="checkbox" id="tp-voice"> speak here too</label>
       </div>
@@ -223,7 +228,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
     <h2>Personal face training <span class="spacer"></span>
       <span class="muted">set <b id="tr-session"></b></span>
     </h2>
-    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
+    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Skip a step you cannot do. Steps marked optional are left out of Record all: the two-sided step is enough for a correction, a personal model learns uneven expressions only from them. Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
     <div class="row" style="margin-bottom:8px">
       <button id="tr-all" class="primary">Record all</button>
       <button id="tr-missing">Record missing</button>

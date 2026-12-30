@@ -40,6 +40,7 @@ void Dashboard::start(SteamVrClient &vr, ThreadSpec thread, Options options, std
         LOG.warn("dashboard: fonts not found in %s; text won't be drawn", options_.fonts_dir.c_str());
     if (!options_.icons_dir.empty() && !view_.load_icons(options_.icons_dir))
         LOG.warn("dashboard: logo not found in %s; using the plain badge", options_.icons_dir.c_str());
+    view_.set_pictures_dir(options_.pictures_dir);
     stop_ = false;
     thread_ = start_thread(thread_spec_, [this] { run(); });
 }
@@ -276,7 +277,7 @@ void Dashboard::present() {
         dirty_ = false;
     }
     status.eyes = drawn_eyes_ = read_eyes();
-    if (view_.page() == DashboardView::Page::CameraOptions && !preview_.gray.empty())
+    if (!preview_.gray.empty())
         status.preview = &preview_;
     last_present_ns_ = mono_ns();
     view_.render(canvas_, status, choices, pointer_);
@@ -469,8 +470,15 @@ void Dashboard::run() {
                 }
             }
             // Show a new camera preview, at most about 15 times a second.
-            if (view_.page() == DashboardView::Page::CameraOptions && options_.preview &&
-                mono_ns() - last_preview_ns_ >= 66000000ull) {
+            const auto wants_preview = [&] {
+                if (view_.page() == DashboardView::Page::CameraOptions)
+                    return true;
+                if (view_.page() != DashboardView::Page::Train)
+                    return false;
+                std::lock_guard<std::mutex> lock(mutex_);
+                return status_.train.phase != "idle";
+            };
+            if (options_.preview && mono_ns() - last_preview_ns_ >= 66000000ull && wants_preview()) {
                 last_preview_ns_ = mono_ns();
                 redraw |= options_.preview(preview_);
             }

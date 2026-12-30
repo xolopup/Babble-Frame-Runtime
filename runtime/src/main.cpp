@@ -833,6 +833,7 @@ int main(int argc, char **argv) {
             ui::Dashboard::Options o;
             o.fonts_dir = paths::resource_dir() / "fonts";
             o.icons_dir = paths::resource_dir() / "icons";
+            o.pictures_dir = paths::resource_dir() / "train_pictures";
             o.width_m = dcfg.value("width_m", o.width_m);
             o.state = &state;
             o.mouth_tracking_id = mouth_tracking_id;
@@ -1161,6 +1162,8 @@ int main(int argc, char **argv) {
             ok = trainer->record(split(arg), &err);
         } else if (verb == "stop") {
             trainer->stop_recording();
+        } else if (verb == "skip") {
+            trainer->skip_step();
         } else if (verb == "forget") {
             for (const auto &id : split(arg))
                 trainer->forget(id);
@@ -1305,6 +1308,7 @@ int main(int argc, char **argv) {
         };
         d.recent_logs = [](size_t n) { return log::recent(n); };
         d.models_dir = paths::config_dir() / "models";   // Where the face pipeline looks for custom models.
+        d.pictures_dir = paths::resource_dir() / "train_pictures";
         if (trainer)
             d.train_status = [web_shared, tr = trainer.get()] {
                 json j = train::to_json(tr->status());
@@ -1999,6 +2003,7 @@ int main(int argc, char **argv) {
                 ui::TrainView &tv = st.train;
                 tv.available = ts.available;
                 tv.phase = train::to_string(ts.phase);
+                tv.step_id = ts.step_id;
                 tv.step_label = ts.step_label;
                 tv.instruction = ts.instruction;
                 // Whole tenths, so the page redraws at most 10 times per second.
@@ -2009,7 +2014,7 @@ int main(int argc, char **argv) {
                 tv.frames_ok = ts.frames_ok;
                 tv.set = ts.set;
                 for (const auto &s : ts.steps)
-                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality});
+                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality, s.optional});
                 tv.correction_ready = ts.correction_ready;
                 tv.correction_active = ts.correction_active;
                 tv.correction_error = ts.correction_error;

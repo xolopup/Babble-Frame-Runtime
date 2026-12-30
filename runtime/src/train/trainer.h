@@ -34,7 +34,7 @@
 //                        "quality": 0..1}
 // step_<id>.bin: a 16-byte header "BBLTRN01" + uint32 width + uint32 height, then samples of
 //   uint64 t_ns, float32 label[45], float32 base[45] (NaN where the base model gave no value), uint8 image[w * h]
-// little-endian. The image is the face camera frame resized (bilinear) to width x height grayscale, before any ROI
+// little-endian. The routine of a set gets the steps that a newer runtime adds when the set is opened. The image is the face camera frame resized (bilinear) to width x height grayscale, before any ROI
 // (the face pipeline's ROI/rotate/flip are not applied; the USB source already rotates and flips each camera).
 //
 // Model library: models/<id>/, one folder per training run, never changed by later runs:
@@ -44,6 +44,9 @@
 //                        model "val_loss"}
 //   correction.json     a correction (remap::FaceCorrection JSON), or
 //   personal.onnx, personal.json, train.log   a personal model (the PyTorch trainer's output)
+// A correction for a pair of left and right shapes that was only recorded with both sides together ("Frown") learns
+// the strength from the takes and keeps the left/right difference of the built-in model, so a one-sided expression
+// needs no take of its own.
 // A correction maps the built-in face model's outputs to the labels: it is trained only from the takes recorded
 // while the built-in model ran, and it is used only with that model (the owner switches to the built-in model when
 // a correction is turned on, and turns the correction off when a personal model is). A personal model learns from
@@ -98,6 +101,7 @@ struct Step {
     std::map<std::string, float> targets;   // Shape -> value at full strength.
     double hold_s = 2.0;
     std::string group;         // For the lists: "Jaw", "Mouth", "Lips", "Cheeks", "Tongue", "Nose", "Neutral".
+    bool optional = false;     // An extra (the one-sided steps): only recorded when the user picks it.
 };
 
 struct Routine {
@@ -120,6 +124,7 @@ struct StepStatus {
     float quality = 0;         // 0..1: how well the current model already follows this step (low = needs training).
     double recorded_at = 0;    // Unix seconds, 0 if not recorded.
     std::string base_model{};  // The face model that ran while it was recorded ("" if not known).
+    bool optional = false;     // See Step::optional.
 };
 struct SetInfo {
     std::string name;
@@ -219,6 +224,8 @@ public:
     bool record_all(std::string *error = nullptr);
     bool record_missing(std::string *error = nullptr);   // The steps without a take.
     void stop_recording();
+    // Leaves the step that records now (an earlier take of it is kept) and goes on with the next one.
+    void skip_step();
     bool forget(const std::string &step_id);   // Deletes the take of one step.
 
     // Training from the open set; each run adds a model to the library. The correction trains synchronously (fast)

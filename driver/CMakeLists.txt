@@ -84,6 +84,7 @@ set(BABBLE_RESOURCE_COMMANDS
     COMMAND ${CMAKE_COMMAND} -E make_directory ${BABBLE_OUT}/resources/runtime/models
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${runtime_res}/fonts ${BABBLE_OUT}/resources/runtime/fonts
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${runtime_res}/icons ${BABBLE_OUT}/resources/runtime/icons
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${runtime_res}/train_pictures ${BABBLE_OUT}/resources/runtime/train_pictures
     COMMAND ${CMAKE_COMMAND} -E copy ${BABBLE_GENERATED_DIR}/defaults.json ${BABBLE_OUT}/resources/runtime/defaults.json)
 foreach(f IN LISTS BABBLE_PACKAGED_FILES)
     list(APPEND BABBLE_RESOURCE_COMMANDS
@@ -95,6 +96,7 @@ foreach(m IN LISTS BABBLE_PACKAGED_MODELS)
 endforeach()
 # The personal face model trainer (PyTorch on the headset), which the runtime starts from the Train page.
 file(GLOB train_scripts ${CMAKE_CURRENT_SOURCE_DIR}/../tools/train/*.py)
+list(FILTER train_scripts EXCLUDE REGEX "make_pictures\\.py$")   # It only makes the pictures in the repository.
 if(train_scripts)
     list(APPEND BABBLE_RESOURCE_COMMANDS
         COMMAND ${CMAKE_COMMAND} -E make_directory ${BABBLE_OUT}/resources/runtime/train

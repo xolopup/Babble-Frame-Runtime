@@ -29,6 +29,7 @@ int main(int argc, char **argv) {
     std::filesystem::create_directories(out);
     DashboardView view;
     view.load_icons(fonts.parent_path() / "icons");
+    view.set_pictures_dir(fonts.parent_path() / "train_pictures");
     if (!view.load_fonts(fonts)) {
         fprintf(stderr, "fonts not found in %s\n", fonts.string().c_str());
         return 1;
@@ -356,6 +357,13 @@ int main(int argc, char **argv) {
         view.click({440, 674});   // The previous page.
         view.render(c, tr, choices, std::nullopt);
         save(c, "train_no_torch");
+        // A plain gradient stands for the camera image.
+        CameraPreview face;
+        face.width = face.height = 240;
+        for (int i = 0; i < 240 * 240; i++)
+            face.gray.push_back(uint8_t(60 + (i % 240) / 3 + (i / 240) / 3));
+        tr.preview = &face;
+        t.step_id = "tongue_out";
         t.phase = "ramp";
         t.step_label = "Tongue out";
         t.instruction = "Stick your tongue straight out";

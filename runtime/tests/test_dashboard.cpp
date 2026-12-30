@@ -2,11 +2,14 @@
 
 #include "core/clock.h"
 
+#include "train/trainer.h"
 #include "ui/canvas.h"
 #include "ui/dashboard_view.h"
+#include "ui/image.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cstring>
 #include <set>
 
 using namespace babble;
@@ -858,7 +861,7 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     CHECK(found.count("train_correction"));
 }
 
-TEST_CASE("while a step records, the Train page shows the prompt, a strength bar and only Stop") {
+TEST_CASE("while a step records, the Train page shows the prompt, a strength bar the camera, Skip and Stop") {
     DashboardView view;
     REQUIRE(view.load_fonts(kFonts));
     Canvas c(DashboardView::kWidth, DashboardView::kHeight);
@@ -874,7 +877,7 @@ TEST_CASE("while a step records, the Train page shows the prompt, a strength bar
     s.train.frames_ok = false;
     view.set_page(DashboardView::Page::Train);
     view.render(c, s, rates(), std::nullopt);
-    CHECK(train_actions(view) == std::set<std::string>{"stop"});
+    CHECK(train_actions(view) == std::set<std::string>{"skip", "stop"});
     view.render(c, s, rates(), std::nullopt);
     const auto r = view.click({DashboardView::kWidth - 56.f - 130, 670});   // Stop is at the bottom right.
     REQUIRE(r.train);
@@ -892,8 +895,54 @@ TEST_CASE("while a step records, the Train page shows the prompt, a strength bar
         s.train.phase = phase;
         s.train.frames_ok = true;
         view.render(c, s, rates(), std::nullopt);
-        CHECK(train_actions(view) == std::set<std::string>{"stop"});
+        CHECK(train_actions(view) == std::set<std::string>{"skip", "stop"});
     }
+
+    // The camera shows at the right, scaled up to its tile (x 804 to 1124, y 154 to 474).
+    CameraPreview cam;
+    cam.width = cam.height = 4;
+    cam.gray.assign(16, 200);
+    s.preview = &cam;
+    view.render(c, s, rates(), std::nullopt);
+    const auto at = [&](int x, int y) { return int(c.data()[(size_t(y) * DashboardView::kWidth + x) * 4]); };
+    CHECK(at(820, 170) == 200);
+    CHECK(at(1110, 460) == 200);
+    CHECK(at(780, 300) != 200);
+
+    // Every step of the routine has a reference picture, which shows at the left of the camera.
+    const std::filesystem::path pictures = std::filesystem::path(BABBLE_RESOURCES_DIR) / "train_pictures";
+    view.set_pictures_dir(pictures);
+    s.train.step_id = "none";
+    view.render(c, s, rates(), std::nullopt);
+    const std::vector<uint8_t> without(c.data(), c.data() + size_t(DashboardView::kWidth) * DashboardView::kHeight * 4);
+    for (const auto &step : train::default_routine().steps) {
+        CAPTURE(step.id);
+        const auto img = load_png(pictures / (step.id + ".png"));
+        REQUIRE(img);
+        CHECK(img->width == 320);
+        CHECK(img->height == 320);
+        s.train.step_id = step.id;
+        view.render(c, s, rates(), std::nullopt);
+        CHECK(memcmp(without.data(), c.data(), without.size()) != 0);
+    }
+}
+
+TEST_CASE("the group button and Record Missing leave out the optional steps") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    Status s{true, Worn::Yes, on(Health::Working, 120), on(Health::Working, 90)};
+    s.train = train_view();
+    s.train.steps = {{"smile", "Smile", "Mouth"}, {"smile_left", "Smile left", "Mouth"}, {"frown", "Frown", "Mouth"}};
+    s.train.steps[1].optional = true;
+    view.set_page(DashboardView::Page::Train);
+    view.render(c, s, rates(), std::nullopt);
+    auto found = train_actions(view);
+    CHECK(found.count("record:smile,frown"));
+    CHECK(found.count("record:smile_left"));   // Its own button still records it.
+    s.train.steps[1].recorded = true;
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(train_actions(view).count("record:smile,smile_left,frown"));
 }
 
 TEST_CASE("a choice sends whole numbers as integers, so integer-only settings accept them") {

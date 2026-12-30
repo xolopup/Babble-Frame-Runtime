@@ -3,8 +3,8 @@
 
     python train_face.py --session <session dir> --out <session dir>/model [--epochs N] [--threads N]
 
-Reads <session>/session.json and every step_<id>.bin, trains a small CNN (grayscale image -> the shapes the routine
-covers) and writes
+Reads <session>/session.json and every step_<id>.bin, trains a small CNN (grayscale image -> the shapes the recorded
+steps cover) and writes
     <out>/personal.onnx         input [1, 1, H, W] float32 = pixel / 255, output [1, K] (raw, clamp01 in the runtime)
     <out>/personal.json         the model description for the face pipeline's custom-model mode
     <out>/reference.json        a few held-out images (reference_inputs.bin) with the torch outputs, so the ONNX file
@@ -84,6 +84,9 @@ def read_session(session_dir):
         raise TrainError("session.json: no \"routine\" with \"steps\"")
     covered = set()
     for step in routine["steps"]:
+        # A shape without a take would be 0 in every sample, and the model would learn to switch it off.
+        if not os.path.isfile(os.path.join(session_dir, "step_%s.bin" % step.get("id"))):
+            continue
         for shape, v in step_targets(step).items():
             if v != 0:
                 if shape not in shapes:
@@ -91,7 +94,7 @@ def read_session(session_dir):
                 covered.add(shape)
     outputs = [name for name in shapes if name in covered]   # The session's order.
     if not outputs:
-        raise TrainError("the routine covers no shapes (every target is 0)")
+        raise TrainError("record at least one expression step (not only Neutral)")
     return {"shapes": shapes, "width": width, "height": height, "outputs": outputs,
             "columns": [shapes.index(n) for n in outputs]}
 

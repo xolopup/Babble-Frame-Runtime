@@ -86,6 +86,12 @@ Routine default_routine() {
                           std::map<std::string, float> targets, double hold = 2.0) {
         r.steps.push_back(Step{id, label, instruction, std::move(targets), hold, group});
     };
+    // The one-sided steps are hard to do, and a correction does not need them (see train_correction()).
+    const auto extra = [&](const char *id, const char *group, const char *label, const char *instruction,
+                           std::map<std::string, float> targets) {
+        step(id, group, label, instruction, std::move(targets));
+        r.steps.back().optional = true;
+    };
     step("neutral", "Neutral", "Neutral face", "Relax your face completely and keep it still", {}, 3.0);
     step("jaw_open", "Jaw", "Jaw open", "Open your jaw as wide as you can", {{"jawOpen", 1}});
     step("jaw_left", "Jaw", "Jaw left", "Slide your jaw to the left", {{"jawLeft", 1}});
@@ -94,12 +100,12 @@ Routine default_routine() {
     step("mouth_close", "Jaw", "Closed mouth, jaw open", "Open your jaw halfway but keep your lips together",
          {{"jawOpen", 0.5f}, {"mouthClose", 0.5f}});
     step("smile", "Mouth", "Smile", "Smile wide with both corners", {{"mouthSmileLeft", 1}, {"mouthSmileRight", 1}});
-    step("smile_left", "Mouth", "Smile left", "Smile with only the left corner of your mouth", {{"mouthSmileLeft", 1}});
-    step("smile_right", "Mouth", "Smile right", "Smile with only the right corner of your mouth",
-         {{"mouthSmileRight", 1}});
+    extra("smile_left", "Mouth", "Smile left", "Smile with only the left corner of your mouth", {{"mouthSmileLeft", 1}});
+    extra("smile_right", "Mouth", "Smile right", "Smile with only the right corner of your mouth",
+          {{"mouthSmileRight", 1}});
     step("frown", "Mouth", "Frown", "Pull both mouth corners down", {{"mouthFrownLeft", 1}, {"mouthFrownRight", 1}});
-    step("frown_left", "Mouth", "Frown left", "Pull only the left mouth corner down", {{"mouthFrownLeft", 1}});
-    step("frown_right", "Mouth", "Frown right", "Pull only the right mouth corner down", {{"mouthFrownRight", 1}});
+    extra("frown_left", "Mouth", "Frown left", "Pull only the left mouth corner down", {{"mouthFrownLeft", 1}});
+    extra("frown_right", "Mouth", "Frown right", "Pull only the right mouth corner down", {{"mouthFrownRight", 1}});
     step("dimple", "Mouth", "Dimple", "Press both mouth corners back into your cheeks",
          {{"mouthDimpleLeft", 1}, {"mouthDimpleRight", 1}});
     step("stretch", "Mouth", "Stretch", "Stretch your mouth corners sideways and down, like a grimace",
@@ -130,6 +136,20 @@ Routine default_routine() {
          {{"tongueOut", 1}, {"tongueLeft", 1}, {"jawOpen", 0.3f}});
     step("tongue_right", "Tongue", "Tongue right", "Stick your tongue out and point it to the right",
          {{"tongueOut", 1}, {"tongueRight", 1}, {"jawOpen", 0.3f}});
+    step("tongue_curl_up", "Tongue", "Tongue curl up", "Stick your tongue out and curl the tip up and back",
+         {{"tongueOut", 1}, {"tongueCurlUp", 1}, {"jawOpen", 0.3f}});
+    step("tongue_bend_down", "Tongue", "Tongue bend down", "Stick your tongue out and bend the tip down over your lip",
+         {{"tongueOut", 1}, {"tongueBendDown", 1}, {"jawOpen", 0.3f}});
+    step("tongue_flat", "Tongue", "Tongue flat", "Stick your tongue out and make it wide and flat",
+         {{"tongueOut", 1}, {"tongueFlat", 1}, {"jawOpen", 0.3f}});
+    step("tongue_squish", "Tongue", "Tongue narrow", "Stick your tongue out and make it narrow and pointed",
+         {{"tongueOut", 1}, {"tongueSquish", 1}, {"jawOpen", 0.3f}});
+    step("tongue_roll", "Tongue", "Tongue roll", "Roll the sides of your tongue up into a tube, or skip it",
+         {{"tongueOut", 1}, {"tongueRoll", 1}, {"jawOpen", 0.3f}});
+    step("tongue_twist_left", "Tongue", "Tongue twist left", "Turn the top of your tongue to the left, or skip it",
+         {{"tongueOut", 1}, {"tongueTwistLeft", 1}, {"jawOpen", 0.3f}});
+    step("tongue_twist_right", "Tongue", "Tongue twist right", "Turn the top of your tongue to the right, or skip it",
+         {{"tongueOut", 1}, {"tongueTwistRight", 1}, {"jawOpen", 0.3f}});
     return r;
 }
 
@@ -141,7 +161,8 @@ json to_json(const Routine &r) {
                          {"instruction", s.instruction},
                          {"targets", s.targets},
                          {"hold_s", s.hold_s},
-                         {"group", s.group}});
+                         {"group", s.group},
+                         {"optional", s.optional}});
     return {{"name", r.name}, {"prep_s", r.prep_s}, {"relax_s", r.relax_s}, {"ramp_s", r.ramp_s},
             {"release_s", r.release_s}, {"steps", steps}};
 }
@@ -169,6 +190,7 @@ std::optional<Routine> routine_from_json(const json &j, std::string *error) {
             st.instruction = s.value("instruction", st.label);
             st.hold_s = s.value("hold_s", 2.0);
             st.group = s.value("group", "Other");
+            st.optional = s.value("optional", false);
             const json targets = s.value("targets", json::object());   // Named: items() would dangle on a temporary.
             for (const auto &[k, v] : targets.items()) {
                 if (shape_index(k) == SIZE_MAX)
@@ -221,7 +243,7 @@ json to_json(const Status &s) {
     for (const auto &st : s.steps)
         steps.push_back({{"id", st.id}, {"label", st.label}, {"group", st.group}, {"recorded", st.recorded},
                          {"samples", st.samples}, {"quality", st.quality}, {"recorded_at", st.recorded_at},
-                         {"base_model", st.base_model}});
+                         {"base_model", st.base_model}, {"optional", st.optional}});
     json sets = json::array();
     for (const auto &si : s.sets)
         sets.push_back({{"name", si.name}, {"default", si.is_default}, {"steps", si.steps}, {"samples", si.samples},
@@ -438,6 +460,7 @@ struct Trainer::Impl {
         steps.clear();
         for (const auto &s : routine->steps) {
             StepStatus st{s.id, s.label, s.group};
+            st.optional = s.optional;
             const json j = read_json(set_dir / ("step_" + s.id + ".json"));
             if (j.is_object() && fs::exists(set_dir / ("step_" + s.id + ".bin"))) {
                 st.recorded = true;
@@ -458,11 +481,26 @@ struct Trainer::Impl {
                 *error = "no recording set " + name;
             return false;
         }
-        // The set keeps the routine it was recorded with, so the steps stay consistent.
+        // The set keeps its routine. A set of an older runtime gets the steps that the default routine has now; the
+        // takes hold their own labels, so they stay valid. The trainer script reads the routine from the file.
         *routine = default_routine();
         if (j.contains("routine"))
-            if (auto r = routine_from_json(j["routine"]))
+            if (auto r = routine_from_json(j["routine"])) {
+                if (r->name == routine->name) {
+                    Routine merged = *routine;
+                    for (auto &s : r->steps)
+                        if (std::none_of(merged.steps.begin(), merged.steps.end(), [&](const Step &d) { return d.id == s.id; }))
+                            merged.steps.push_back(std::move(s));
+                    r->steps = std::move(merged.steps);
+                }
                 *routine = std::move(*r);
+            }
+        if (const json now = to_json(*routine); !j.contains("routine") || j["routine"] != now) {
+            json updated = j;
+            updated["routine"] = now;
+            if (!write_text(dir / "session.json", updated.dump(2)))
+                LOG.warn("training: cannot update the routine of the set %s", name.c_str());
+        }
         set_dir = dir;
         set = name;
         refresh_steps();
@@ -727,6 +765,10 @@ struct Trainer::Impl {
                      take_quality());
         }
         refresh_steps();
+        next_take(now);
+    }
+
+    void next_take(uint64_t now) {
         queue_pos++;
         begin_take(now);
         if (!step) {
@@ -1060,7 +1102,8 @@ bool Trainer::record(const std::vector<std::string> &step_ids, std::string *erro
 bool Trainer::record_all(std::string *error) {
     std::vector<std::string> ids;
     for (const auto &s : routine_.steps)
-        ids.push_back(s.id);
+        if (!s.optional)
+            ids.push_back(s.id);
     return record(ids, error);
 }
 
@@ -1069,7 +1112,7 @@ bool Trainer::record_missing(std::string *error) {
     {
         std::lock_guard lock(impl_->mu);
         for (const auto &s : routine_.steps)
-            if (!impl_->steps[s.id].recorded)
+            if (!s.optional && !impl_->steps[s.id].recorded)
                 ids.push_back(s.id);
     }
     if (ids.empty()) {
@@ -1088,6 +1131,17 @@ void Trainer::stop_recording() {
     impl_->queue_pos = 0;
     impl_->refresh_sets();
     impl_->message = "Recording stopped; earlier takes are kept";
+}
+
+void Trainer::skip_step() {
+    std::lock_guard lock(impl_->mu);
+    Impl &im = *impl_;
+    if (!im.step)
+        return;
+    LOG.info("training: skipped %s", im.step->id.c_str());
+    im.abort_take();
+    im.last_frame_ns = mono_ns();
+    im.next_take(mono_ns());
 }
 
 bool Trainer::forget(const std::string &step_id) {
@@ -1422,6 +1476,42 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
         xtx[i * D + i] += lambda;
     if (!cholesky_solve(xtx, D, xty, K))
         return fail("the recording does not have enough variation to solve");
+    // A pair of left and right shapes whose labels are the same in every used take has two equal rows now, which would
+    // make the expression always even. Add the left/right difference of the base outputs to them, without the part
+    // that also shows in the even expression and scaled like the expression itself. With m the mean and d half the
+    // difference of the two base outputs, and the label y: out = row +- gain * (d - (slope * m + offset)).
+    const auto same_sides = [&](size_t l, size_t r) {
+        const char *left = face::kShapes[l], *right = face::kShapes[r];
+        return std::all_of(used.begin(), used.end(), [&](const Step *s) {
+            const auto a = s->targets.find(left), b = s->targets.find(right);
+            return (a == s->targets.end() ? 0.0f : a->second) == (b == s->targets.end() ? 0.0f : b->second);
+        });
+    };
+    for (size_t kl = 0; kl < K; kl++) {
+        const std::string left = face::kShapes[outs[kl]];
+        if (left.size() < 5 || left.compare(left.size() - 4, 4, "Left") != 0)
+            continue;
+        const size_t l = outs[kl], r = shape_index(left.substr(0, left.size() - 4) + "Right");
+        const auto it = std::find(outs.begin(), outs.end(), r);
+        if (it == outs.end() || !same_sides(l, r))
+            continue;
+        const size_t kr = size_t(it - outs.begin());
+        double sm = 0, sy = 0, sd = 0, smm = 0, smy = 0, smd = 0;
+        for (size_t s = 0; s < xs.size(); s++) {
+            const double m = (xs[s][l] + xs[s][r]) / 2, d = (xs[s][l] - xs[s][r]) / 2, y = ys[s][kl];
+            sm += m, sy += y, sd += d, smm += m * m, smy += m * y, smd += m * d;
+        }
+        const double cnt = double(xs.size()), var = cnt * smm - sm * sm;
+        if (var < 1e-6 * cnt * cnt)
+            continue;   // The base model does not see this expression at all.
+        const double gain = std::clamp((cnt * smy - sm * sy) / var, 0.0, 4.0);
+        const double slope = (cnt * smd - sm * sd) / var, offset = (sd - slope * sm) / cnt;
+        for (const auto &[k, sign] : {std::pair<size_t, double>{kl, 1.0}, {kr, -1.0}}) {
+            xty[l * K + k] += sign * gain * (0.5 - slope / 2);
+            xty[r * K + k] += sign * gain * (-0.5 - slope / 2);
+            xty[kShapeCount * K + k] -= sign * gain * offset;
+        }
+    }
     // The error before (the base output itself) and after.
     double err_before = 0, err_after = 0;
     for (size_t s = 0; s < xs.size(); s++)

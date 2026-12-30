@@ -4,6 +4,7 @@
 
 (() => {
     const P = B.pages.train = {};
+    let cameraOn = false, pictureId = '';
     let st = null, lastSpoken = '', setsKey = '', libKey = '';
     const PHASES = { prep: 'Get ready', relax: 'Relax', ramp: 'Now', hold: 'Hold it', release: 'Relax again' };
 
@@ -16,7 +17,10 @@
     };
 
     P.init = () => {
-        B.$('tr-all').onclick = () => act('record_all', 'Recording every step');
+        B.$('tr-all').onclick = () => act('record_all', 'Recording every step that is not optional');
+        B.$('tp-skip').onclick = () => act('skip');
+        B.$('tp-picture').onerror = () => { B.$('tp-picture-box').hidden = true; };
+        B.$('tp-camera').onerror = () => { if (cameraOn) { camera(false); setTimeout(() => { if (st && st.phase !== 'idle') camera(true); }, 2000); } };
         B.$('tr-missing').onclick = () => act('record_missing', 'Recording the missing steps');
         B.$('tr-poor').onclick = () => {
             const ids = (st ? st.steps : []).filter((s) => s.recorded && s.quality < 0.4).map((s) => s.id);
@@ -55,6 +59,33 @@
     };
 
     P.show = load;
+    P.hide = () => camera(false);
+
+    // The live face camera, only while a step records, so it holds no connection and costs nothing otherwise.
+    async function camera(on) {
+        if (on === cameraOn) return;
+        cameraOn = on;
+        const img = B.$('tp-camera');
+        if (!on) {
+            img.removeAttribute('src');
+            B.$('tp-camera-box').hidden = true;
+            return;
+        }
+        let views = [];
+        try { views = (await B.get('api/camera')).views || []; } catch (e) { /* No camera preview. */ }
+        const view = views.find((v) => v === 'face');
+        if (!view) { cameraOn = false; return; }
+        if (!cameraOn) return;
+        B.$('tp-camera-box').hidden = false;
+        img.src = B.url('api/camera/face.mjpg?fps=15');
+    }
+
+    function picture(id) {
+        if (id === pictureId) return;
+        pictureId = id;
+        B.$('tp-picture-box').hidden = !id;
+        if (id) B.$('tp-picture').src = B.url(`api/train/picture/${id}.png`);
+    }
 
     async function load() {
         let r;
@@ -78,7 +109,9 @@
     function render() {
         const recording = st.phase !== 'idle';
         B.$('train-prompt').hidden = !recording;
+        camera(recording && B.active === 'train');
         if (recording) {
+            picture(st.step_id);
             B.$('tp-phase').textContent = PHASES[st.phase] || st.phase;
             B.$('tp-instr').textContent = st.phase === 'relax' || st.phase === 'release' ? 'Relax your face' : st.instruction;
             B.$('tp-step').textContent = st.step_label;
@@ -98,8 +131,8 @@
         B.$('ts-base').textContent = modelName(st.base_model);
         renderSets();
         renderLibrary(recording);
-        const done = st.steps.filter((s) => s.recorded).length;
-        B.$('tr-count').textContent = `${done} of ${st.steps.length} steps recorded`;
+        const main = st.steps.filter((s) => !s.optional), extra = st.steps.filter((s) => s.optional && s.recorded).length;
+        B.$('tr-count').textContent = `${main.filter((s) => s.recorded).length} of ${main.length} steps recorded` + (extra ? ` + ${extra} optional` : '');
 
         // The steps, by group, each with Record / Redo and Forget; a whole group can be redone.
         const box = B.$('tr-steps');
@@ -112,14 +145,14 @@
         for (const [name, steps] of groups) {
             const g = B.el('div', { class: 'train-group panel', style: { margin: 0 } });
             g.append(B.el('h3', {}, name, B.el('span', { class: 'spacer' }),
-                B.el('button', { class: 'small', disabled: recording, title: 'Record every step of this group again',
-                    onclick: () => act('record:' + steps.map((s) => s.id).join(','), `Recording ${name}`) }, 'Redo group')));
+                B.el('button', { class: 'small', disabled: recording, title: 'Record every step of this group again (optional steps only if they have a take)',
+                    onclick: () => act('record:' + steps.filter((s) => !s.optional || s.recorded).map((s) => s.id).join(','), `Recording ${name}`) }, 'Redo group')));
             for (const s of steps) {
                 const q = s.quality, qc = q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
                 const info = st.routine && st.routine.steps ? st.routine.steps.find((x) => x.id === s.id) : null;
                 g.append(B.el('div', { class: 'train-step', title: info ? info.instruction : s.label },
                     B.el('span', { class: s.recorded ? 'ok' : 'muted' }, s.recorded ? '✓' : '·'),
-                    B.el('span', {}, s.label, s.recorded ? B.el('span', { class: 'muted' }, ` ${s.samples} frames`) : ''),
+                    B.el('span', {}, s.label, s.recorded ? B.el('span', { class: 'muted' }, ` ${s.samples} frames`) : s.optional ? B.el('span', { class: 'muted' }, ' optional') : ''),
                     s.recorded ? B.el('span', { class: 'q ' + qc, title: 'How well the current model already follows this take (low = the model misses it: worth training, or the take went wrong)' }, Math.round(q * 100) + '%') : B.el('span'),
                     B.el('button', { class: 'small', disabled: recording, onclick: () => act('record:' + s.id) }, s.recorded ? 'Redo' : 'Record'),
                     B.el('button', { class: 'small danger', disabled: recording || !s.recorded, title: 'Delete this take', onclick: () => act('forget:' + s.id) }, '×')));

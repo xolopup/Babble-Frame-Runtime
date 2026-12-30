@@ -131,6 +131,7 @@ struct WebDeps {
     std::function<std::string(const std::string &id, const nlohmann::json &value)> apply_setting;
     std::function<std::vector<std::string>(size_t n)> recent_logs;
     std::function<nlohmann::json()> runtime_status;   // Extra fields for /api/info (sources, pipelines, rates).
+    std::filesystem::path pictures_dir;   // The reference pictures of the training steps ("" = none).
     std::filesystem::path models_dir;   // Custom face models for /api/models ("" = no model list).
     // Personal face training (train::Trainer): its status JSON (with "routine"), and an action as on the dashboard's
     // Train page, which the runtime queues for its main loop. Unset = no training.

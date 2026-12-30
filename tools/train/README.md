@@ -23,7 +23,7 @@ Output in `--out`:
 | `personal.json` | the model description (`runtime/src/model/model_spec.h`): input size / scale, the K output names, `clamp01` |
 | `reference.json`, `reference_inputs.bin` | up to 8 held-out images (uint8, H x W each) and the torch outputs for them, to check the ONNX file with an ONNX runtime |
 
-K is the number of shapes that the session's routine covers (any nonzero target), in the order of `session.json`
+K is the number of shapes that the recorded steps cover (any nonzero target), in the order of `session.json`
 `"shapes"`. Progress goes to stdout as JSON lines (`start`, `epoch`, `done`, `error`), details to stderr; the exit
 code is 0 on success.
 
@@ -32,6 +32,11 @@ BatchNorm folded into the convs on export), global average pooling and a linear 
 Training uses augmentation (shift +-6 px, scale +-6 %, small rotation, brightness / contrast, blur, noise), holds
 out contiguous chunks of every step for validation, AdamW with a cosine schedule, and exports the epoch with the
 lowest validation loss.
+
+## Reference pictures
+
+`make_pictures.py` (needs Pillow) draws the picture of every step into `runtime/resources/train_pictures/<step id>.png`.
+Run it again after adding a step to the routine; a dashboard test checks that every step has one.
 
 ## Test with a synthetic session
 

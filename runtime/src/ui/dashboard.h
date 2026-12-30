@@ -29,13 +29,14 @@ public:
     struct Options {
         std::filesystem::path fonts_dir;
         std::filesystem::path icons_dir;   // The optional folder with the logo for the tab thumbnail and header.
+        std::filesystem::path pictures_dir;   // The optional reference pictures of the training steps.
         std::string key = "babble.dashboard";
         std::string name = "Babble";
         float width_m = 1.6f;
         ExpressionState *state = nullptr;   // The source of the eye panel data, or null for no data.
         std::string mouth_tracking_id = "/sources/mouth/tracking";   // The setting that the mouth card switch changes.
         // Fills a newer camera preview and returns true, or returns false if there is none. The dashboard thread
-        // calls it only while the camera options page shows.
+        // calls it only while the camera options page shows or a training step records.
         std::function<bool(CameraPreview &)> preview;
     };
     ~Dashboard();

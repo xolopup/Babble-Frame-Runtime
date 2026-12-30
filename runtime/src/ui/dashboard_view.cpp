@@ -155,7 +155,7 @@ std::string phase_words(const TrainView &t) {
     if (t.phase == "relax")
         return "Relax";
     if (t.phase == "ramp")
-        return "Now: " + t.instruction;
+        return "Now!";
     if (t.phase == "hold")
         return "Hold it";
     if (t.phase == "release")
@@ -1343,12 +1343,13 @@ void DashboardView::render_train(Canvas &c, const Status &s) {
     // The open recording set is in the title; the buttons at the right leave about 420 px for it.
     render_back(c, fit(medium_, t.set.empty() ? std::string("Train Face") : "Train Face: " + t.set, 32, 420).c_str());
     if (train_recording(t)) {
-        render_train_recording(c, t);
+        render_train_recording(c, t, s.preview);
         return;
     }
     // The actions for the whole routine are at the top right. The main action is the one that the user needs next.
     const bool any = std::any_of(t.steps.begin(), t.steps.end(), [](const TrainStep &st) { return st.recorded; });
-    const bool missing = std::any_of(t.steps.begin(), t.steps.end(), [](const TrainStep &st) { return !st.recorded; });
+    const bool missing =
+        std::any_of(t.steps.begin(), t.steps.end(), [](const TrainStep &st) { return !st.recorded && !st.optional; });
     float right = W - kMargin;
     for (const auto &[label, action, primary] :
          {std::tuple<const char *, const char *, bool>{"Save Copy", "copy_set:", false},
@@ -1365,7 +1366,7 @@ void DashboardView::render_train(Canvas &c, const Status &s) {
 }
 
 // Draws the prompt for the step that records now, with large text that is easy to read in the headset.
-void DashboardView::render_train_recording(Canvas &c, const TrainView &t) {
+void DashboardView::render_train_recording(Canvas &c, const TrainView &t, const CameraPreview *preview) {
     const float W = float(c.width());
     // The progress through the queue is at the top right.
     const size_t len = std::max<size_t>(t.queue_len, 1), pos = std::min(t.queue_pos + 1, len);
@@ -1378,23 +1379,69 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t) {
     const Rect card{kMargin, 138, W - 2 * kMargin, 470};
     c.fill_rect(card, kCard, 6);
     const float tx = card.x + 40, inner = card.w - 80;
-    // The countdown of the phase is at the top right of the card.
-    const std::string secs = std::to_string(int(std::ceil(std::max(0.0f, t.phase_left_s))));
-    const float secs_w = medium_.measure(secs, 96);
-    medium_.draw(c, card.x + card.w - 40 - 34 - secs_w, card.y + 116, secs, 96, kText);
-    regular_.draw(c, card.x + card.w - 40 - 26, card.y + 116, "s", 34, kMuted);
-    const float text_w = inner - secs_w - 70;
-    regular_.draw(c, tx, card.y + 56, fit(regular_, t.step_label, 28, text_w), 28, kMuted);
-
-    // The phase is the largest text. The ramp phase already says what to do, so the instruction is not repeated.
-    float y = draw_wrapped(c, medium_, tx, card.y + 130, text_w, phase_words(t), 56, phase_color(t.phase), 66, 2);
-    if (t.phase != "ramp")
-        draw_wrapped(c, regular_, tx, y + 62, inner, t.instruction, 38, kText, 48, 2);
-
-    if (!t.frames_ok) {
-        c.fill_circle(tx + 10, card.y + 334, 10, kRed);
-        medium_.draw(c, tx + 34, card.y + 344, "No face camera frames", 30, kRed);
+    // The reference picture and the live camera are side by side at the right, and the text is at the left.
+    constexpr float kTile = 320;
+    const Rect camera{card.x + card.w - 20 - kTile, card.y + 16, kTile, kTile};
+    const Rect picture{camera.x - 14 - kTile, camera.y, kTile, kTile};
+    if (picture_id_ != t.step_id) {
+        picture_id_ = t.step_id;
+        picture_.reset();
+        if (!pictures_dir_.empty() && !t.step_id.empty())
+            picture_ = load_png(pictures_dir_ / (t.step_id + ".png"));
+        if (picture_ && (picture_->width != int(kTile) || picture_->height != int(kTile)))
+            picture_.reset();
     }
+    const auto caption = [&](const Rect &tile, const char *text) {
+        regular_.draw(c, tile.x + (tile.w - regular_.measure(text, 20)) / 2, tile.y + tile.h + 26, text, 20, kMuted);
+    };
+    if (picture_) {
+        c.fill_rect(picture, kPanel, 6);
+        c.image(*picture_, int(picture.x), int(picture.y), 6);
+        caption(picture, "Do this (like a mirror)");
+    }
+    c.fill_rect(camera, kPanel, 6);
+    if (!t.frames_ok) {
+        c.fill_circle(camera.x + 34, camera.y + kTile / 2, 9, kRed);
+        medium_.draw(c, camera.x + 54, camera.y + kTile / 2 + 9, fit(medium_, "No face camera frames", 24, kTile - 64), 24,
+                     kRed);
+    } else if (preview && !preview->gray.empty() && preview->width > 0 && preview->height > 0) {
+        // Scale the camera image to the tile with bilinear sampling, and keep its shape.
+        const float scale = std::min(kTile / float(preview->width), kTile / float(preview->height));
+        Image img;
+        img.width = std::max(1, int(float(preview->width) * scale));
+        img.height = std::max(1, int(float(preview->height) * scale));
+        img.rgba.resize(size_t(img.width) * img.height * 4);
+        for (int y = 0; y < img.height; y++) {
+            const float sy = std::clamp((float(y) + 0.5f) / scale - 0.5f, 0.0f, float(preview->height - 1));
+            const int y0 = int(sy), y1 = std::min(y0 + 1, preview->height - 1);
+            const uint8_t *r0 = &preview->gray[size_t(y0) * preview->width], *r1 = &preview->gray[size_t(y1) * preview->width];
+            for (int x = 0; x < img.width; x++) {
+                const float sx = std::clamp((float(x) + 0.5f) / scale - 0.5f, 0.0f, float(preview->width - 1));
+                const int x0 = int(sx), x1 = std::min(x0 + 1, preview->width - 1);
+                const float fx = sx - float(x0), fy = sy - float(y0);
+                const float top = float(r0[x0]) + (float(r0[x1]) - float(r0[x0])) * fx;
+                const float bottom = float(r1[x0]) + (float(r1[x1]) - float(r1[x0])) * fx;
+                uint8_t *px = &img.rgba[(size_t(y) * img.width + x) * 4];
+                px[0] = px[1] = px[2] = uint8_t(top + (bottom - top) * fy + 0.5f);
+                px[3] = 255;
+            }
+        }
+        c.image(img, int(camera.x + (kTile - float(img.width)) / 2), int(camera.y + (kTile - float(img.height)) / 2), 6);
+    } else {
+        const char *note = "Waiting for the camera\u2026";
+        regular_.draw(c, camera.x + (kTile - regular_.measure(note, 22)) / 2, camera.y + kTile / 2 + 8, note, 22, kMuted);
+    }
+    caption(camera, "Your camera");
+
+    // The phase is the largest text. The instruction stays at the same place in every phase.
+    const float text_w = (picture_ ? picture.x : camera.x) - 20 - tx;
+    regular_.draw(c, tx, card.y + 48, fit(regular_, t.step_label, 26, text_w), 26, kMuted);
+    medium_.draw(c, tx, card.y + 108, fit(medium_, phase_words(t), 52, text_w), 52, phase_color(t.phase));
+    draw_wrapped(c, regular_, tx, card.y + 162, text_w, t.instruction, 30, kText, 38, 4);
+    const std::string secs = std::to_string(int(std::ceil(std::max(0.0f, t.phase_left_s))));
+    medium_.draw(c, tx, card.y + 352, secs, 72, kText);
+    regular_.draw(c, tx + medium_.measure(secs, 72) + 8, card.y + 352, "s", 30, kMuted);
+
     // The strength bar follows the label, so that the user can match the strength of the expression.
     const float label = std::clamp(t.label, 0.0f, 1.0f);
     regular_.draw(c, tx, card.y + 392, "Strength", 24, kMuted);
@@ -1413,8 +1460,14 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t) {
     medium_.draw(c, stop.x + (stop.w - medium_.measure("Stop", 34)) / 2, stop.y + (stop.h + medium_.cap_height(34)) / 2,
                  "Stop", 34, kText);
     train_hit(stop, "stop");
+    // Skip goes on with the next step and keeps an earlier take of this one.
+    const Rect skip{stop.x - 24 - 200, stop.y, 200, stop.h};
+    c.fill_rect(skip, hovered(skip) ? kOnCardHover : kOnCard, 6);
+    medium_.draw(c, skip.x + (skip.w - medium_.measure("Skip", 34)) / 2, skip.y + (skip.h + medium_.cap_height(34)) / 2,
+                 "Skip", 34, kText);
+    train_hit(skip, "skip");
     if (!t.message.empty())
-        regular_.draw(c, 150, 680, fit(regular_, t.message, 22, stop.x - 32 - 150), 22, kMuted);
+        regular_.draw(c, 150, 680, fit(regular_, t.message, 22, skip.x - 32 - 150), 22, kMuted);
 }
 
 // Draws the steps by group, on pages that Prev and Next change. Each group and each step can be recorded again.
@@ -1464,15 +1517,22 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
     for (const Line &l : pages[train_page_]) {
         const auto &[group, ids] = groups[l.group];
         if (l.step == kHeader) {
-            const size_t done = size_t(std::count_if(ids.begin(), ids.end(), [&](size_t i) { return t.steps[i].recorded; }));
-            std::string all = "record:";
-            for (size_t k = 0; k < ids.size(); k++)
-                all += (k ? "," : "") + t.steps[ids[k]].id;
+            // The group button leaves out the optional steps, except to redo one that has a take.
+            std::string all;
+            size_t done = 0, count_all = 0;
+            for (size_t i : ids) {
+                const TrainStep &st = t.steps[i];
+                done += st.recorded;
+                if (st.optional && !st.recorded)
+                    continue;
+                count_all++;
+                all += (all.empty() ? "record:" : ",") + st.id;
+            }
             const Rect b = render_small_button(c, x + w, y + 4, done ? "Redo Group" : "Record Group", false);
             train_hit(b, all);
             const std::string name = group.empty() ? "Other" : group;
             medium_.draw(c, x + 4, y + 36, fit(medium_, name, 26, 260), 26, kText);
-            const std::string count = std::to_string(done) + " of " + std::to_string(ids.size()) + " recorded";
+            const std::string count = std::to_string(done) + " of " + std::to_string(count_all) + " recorded";
             const float cx = x + 4 + std::min(260.0f, medium_.measure(name, 26)) + 20;
             regular_.draw(c, cx, y + 36, fit(regular_, count, 20, b.x - 16 - cx), 20, kMuted);
             y += kHead;
@@ -1494,10 +1554,11 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
             train_hit(fx, "forget:" + st.id);
         }
         right -= 52 + 8;
-        const Rect rec = render_small_button(c, right, row.y + 3, st.recorded ? "Redo" : "Record", !st.recorded, 104);
+        const Rect rec = render_small_button(c, right, row.y + 3, st.recorded ? "Redo" : "Record",
+                                             !st.recorded && !st.optional, 104);
         train_hit(rec, "record:" + st.id);
         right = rec.x - 14;
-        std::string detail = "Not recorded";
+        std::string detail = st.optional ? "Optional" : "Not recorded";
         if (st.recorded) {
             const char *word = quality_word(st.quality);
             const Color qc = quality_color(st.quality);

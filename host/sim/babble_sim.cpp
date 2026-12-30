@@ -392,6 +392,7 @@ int main(int argc, char **argv) {
     tdeps.base_model = [] { return std::string("builtin:simulated face"); };
     train::Trainer trainer(tdeps);
     trainer.open_set("");
+    deps.pictures_dir = "runtime/resources/train_pictures";
     deps.train_status = [&trainer] {
         json j = train::to_json(trainer.status());
         j["routine"] = train::to_json(trainer.routine());
@@ -488,6 +489,8 @@ int main(int argc, char **argv) {
             ok = trainer.record(split(arg), &err);
         else if (verb == "stop")
             trainer.stop_recording();
+        else if (verb == "skip")
+            trainer.skip_step();
         else if (verb == "forget")
             for (const auto &id : split(arg))
                 trainer.forget(id);

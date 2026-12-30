@@ -32,10 +32,22 @@ TEST_CASE("training routine: the default routine is valid and the timeline gives
             CHECK_MESSAGE(std::find(face::kShapes.begin(), face::kShapes.end(), shape) != face::kShapes.end(), shape);
     }
     CHECK(groups.count("Tongue"));
+    // The steps that "Record All" covers reach every shape; the optional ones only add one-sided takes.
+    std::set<std::string> covered;
+    for (const auto &s : r.steps)
+        if (!s.optional)
+            for (const auto &[shape, v] : s.targets)
+                covered.insert(shape);
+    for (const char *shape : face::kShapes)
+        CHECK_MESSAGE(covered.count(shape), shape);
+    for (const auto &s : r.steps)
+        CHECK_MESSAGE(s.optional == (s.id == "smile_left" || s.id == "smile_right" || s.id == "frown_left" ||
+                                     s.id == "frown_right"), s.id);
     std::string err;
     const auto back = train::routine_from_json(train::to_json(r), &err);
     REQUIRE_MESSAGE(back, err);
     CHECK(back->steps.size() == r.steps.size());
+    CHECK(train::to_json(*back) == train::to_json(r));
     CHECK_FALSE(train::routine_from_json(json{{"steps", {{{"id", "x"}, {"targets", {{"notAShape", 1}}}}}}}));
     CHECK_FALSE(train::routine_from_json(json{{"steps", {{{"id", "Bad Id"}}}}}));
 
@@ -55,6 +67,7 @@ std::string fast_session(const fs::path &data, const std::string &name = "sessio
     const fs::path dir = old_layout ? data / "training" / name : data / "training" / "sets" / name;
     fs::create_directories(dir);
     train::Routine r;
+    r.name = "fast";   // Opening a set of the "face" routine adds the default steps.
     r.prep_s = 0.05;
     r.relax_s = 0.08;
     r.ramp_s = 0.1;
@@ -248,6 +261,127 @@ TEST_CASE("training: per-step takes, redo of one step, stop, forget and the corr
     CHECK(t.models().front().id == jaw_only->id);   // Newest first.
     CHECK(t.latest_model("correction") == jaw_only->id);
     REQUIRE(t.record_missing(&err));   // Now smile is missing.
+    t.stop_recording();
+    fs::remove_all(data);
+}
+
+TEST_CASE("training: skip goes on with the next step and keeps the earlier take") {
+    const fs::path data = temp_data("skip");
+    const std::string name = fast_session(data);
+    const fs::path dir = data / "training" / "sets" / name;
+    FakeFace face;
+    train::TrainerDeps deps;
+    deps.raw = &face.raw;
+    deps.data_dir = data;
+    deps.speak = false;
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    t.skip_step();   // Nothing records: no effect.
+    CHECK(t.status().phase == train::Status::Phase::Idle);
+    REQUIRE(t.record_all());
+    CHECK(t.status().step_id == "jaw_open");
+    t.skip_step();
+    CHECK(t.status().step_id == "smile");
+    CHECK(t.status().queue_pos == 2);
+    REQUIRE(face.run_until_idle(t, 0.5));
+    CHECK_FALSE(t.status().steps[0].recorded);
+    REQUIRE(t.status().steps[1].recorded);
+    CHECK_FALSE(fs::exists(dir / "step_jaw_open.bin.tmp"));
+    // Skipping the last step ends the recording, and its take from before stays.
+    const auto before = fs::last_write_time(dir / "step_smile.bin");
+    REQUIRE(t.record({"smile"}));
+    t.skip_step();
+    CHECK(t.status().phase == train::Status::Phase::Idle);
+    CHECK(t.status().steps[1].recorded);
+    CHECK(fs::last_write_time(dir / "step_smile.bin") == before);
+    fs::remove_all(data);
+}
+
+TEST_CASE("training: a two-sided take keeps the left/right difference of the built-in model") {
+    const fs::path data = temp_data("sides");
+    const std::string name = fast_session(data);
+    FakeFace face;
+    train::TrainerDeps deps;
+    deps.raw = &face.raw;
+    deps.data_dir = data;
+    deps.speak = false;
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    REQUIRE(t.record_all());
+    REQUIRE(face.run_until_idle(t, 0.5));   // The model gives 0.05 at rest and 0.55 at full strength, on both sides.
+    std::string err;
+    const auto trained = t.train_correction(&err);
+    REQUIRE_MESSAGE(trained, err);
+    const auto fc = remap::face_correction_from_json(trained->correction);
+    REQUIRE(fc);
+    remap::Profile p;
+    p.correction = *fc;
+    const auto smile = [&](float left, float right) {
+        remap::Engine e;
+        e.set_profile(p);
+        ExpressionState::Snapshot snap;
+        for (const char *s : face::kShapes) {
+            const std::string n = s;
+            snap.names.push_back(n);
+            snap.signals.push_back(Signal{n == "mouthSmileLeft" ? left : n == "mouthSmileRight" ? right : 0.05f, 1, 1});
+        }
+        std::vector<remap::Engine::Output> out;
+        e.process(snap, 1, out);
+        std::pair<float, float> r{-1.0f, -1.0f};
+        for (const auto &o : out)
+            if (o.name == "mouthSmileLeft")
+                r.first = o.mapped.value;
+            else if (o.name == "mouthSmileRight")
+                r.second = o.mapped.value;
+        return r;
+    };
+    const auto even = smile(0.55f, 0.55f), rest = smile(0.05f, 0.05f), left = smile(0.55f, 0.05f), right = smile(0.05f, 0.55f);
+    CHECK(even.first > 0.85f);
+    CHECK(even.second == Approx(even.first).epsilon(0.02));
+    CHECK(rest.first < 0.1f);
+    CHECK(rest.second < 0.1f);
+    CHECK(left.first > 0.8f);
+    CHECK(left.second < 0.15f);
+    CHECK(right.first < 0.15f);
+    CHECK(right.second > 0.8f);
+    fs::remove_all(data);
+}
+
+TEST_CASE("training sets: a set of an older runtime gets the new steps and keeps its takes") {
+    const fs::path data = temp_data("upgrade");
+    const std::string name = fast_session(data);
+    const fs::path dir = data / "training" / "sets" / name;
+    json j = json::parse(std::ifstream(dir / "session.json"));
+    j["routine"]["name"] = "face";
+    j["routine"]["steps"].push_back({{"id", "my_step"}, {"targets", {{"jawOpen", 1}}}});
+    for (auto &s : j["routine"]["steps"])
+        s.erase("optional");
+    std::ofstream(dir / "session.json") << j;
+    std::ofstream(dir / "step_jaw_open.bin") << "take";
+    std::ofstream(dir / "step_jaw_open.json") << json{{"samples", 5}};
+    train::TrainerDeps deps;
+    deps.data_dir = data;
+    deps.speak = false;
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    const auto steps = t.status().steps;
+    CHECK(steps.size() == train::default_routine().steps.size() + 1);
+    const auto find = [&](const char *id) {
+        return *std::find_if(steps.begin(), steps.end(), [&](const auto &s) { return s.id == id; });
+    };
+    CHECK(find("jaw_open").recorded);
+    CHECK(find("my_step").id == "my_step");
+    CHECK(find("frown_left").optional);
+    CHECK_FALSE(find("tongue_roll").optional);
+    CHECK(t.routine().prep_s == Approx(0.05));   // Its times stay.
+    // The file has the new routine too (the trainer script reads it), and nothing else changed.
+    const json after = json::parse(std::ifstream(dir / "session.json"));
+    CHECK(after["routine"] == train::to_json(t.routine()));
+    CHECK(after["created"] == j["created"]);
+    CHECK(after["shapes"] == j["shapes"]);
+    // "Record all" leaves the optional steps out.
+    REQUIRE(t.record_all());
+    CHECK(t.status().queue_len == steps.size() - 4);
     t.stop_recording();
     fs::remove_all(data);
 }
