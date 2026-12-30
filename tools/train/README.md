@@ -5,10 +5,16 @@
 built-in model (`--addon`, what the runtime uses), or a full model that can replace it. It needs only
 PyTorch (numpy is not used); the ONNX file is written by `onnx_writer.py`, a dependency-free protobuf writer.
 
+## PyTorch on the headset
+
+"Install PyTorch" on the Train page runs `install_pytorch.sh`: about 250 MB to download and 1 GB on disk, all in
+`<data dir>/pytorch` with its own Python, so that system updates cannot break it. A Python with torch at `training.python`
+in the config goes first.
+
 ## Run by hand
 
 ```sh
-PY=~/edge-inference/.venv/bin/python          # any Python with torch
+PY=~/.local/share/babble-frame-runtime/pytorch/venv/bin/python          # any Python with torch
 $PY train_face.py --addon --session <data dir>/training/sets/<set> --out <out dir> \
     [--epochs 25] [--threads 4]
 ```

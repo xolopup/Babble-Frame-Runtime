@@ -58,6 +58,8 @@ if $restart && pgrep -x babble-runtime >/dev/null && systemctl --user --quiet is
 fi
 
 rm -rf "$dir"
+# PyTorch from the Train page (about 1 GB); it can be installed again. Recordings and trained models stay.
+rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/babble-frame-runtime/pytorch"
 # Remove the copy of this script if it is in the default location.
 [[ "$(dirname "$dir")" == "$HOME/.local/share/babble-frame-runtime" ]] && rm -f "$(dirname "$dir")/uninstall.sh"
 rmdir "$(dirname "$dir")" 2>/dev/null || true

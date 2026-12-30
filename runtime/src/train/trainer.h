@@ -191,6 +191,9 @@ struct Status {
     std::string active_addon;        // The library id of the add-on model that runs, "" if none.
     bool cnn_available = false;      // Python with torch was found.
     std::string cnn_unavailable;     // Why not.
+    bool setup_available = false;    // PyTorch is missing, and install_pytorch() can install it.
+    bool setup_running = false;
+    std::string setup_text;          // The step it is at, or why it failed.
     bool cnn_running = false;
     float cnn_progress = 0;          // 0..1
     std::string cnn_text;            // "epoch 3/20, loss 0.012"
@@ -205,6 +208,7 @@ struct TrainerDeps {
     std::string face_source = "face";       // The frame source of the face pipeline.
     std::filesystem::path data_dir;          // <data dir>; sets and models go to <data_dir>/training.
     std::filesystem::path script;            // train_face.py
+    std::string no_models;                   // Why this build cannot run ONNX models, "" if it can: no training then.
     std::string python;                      // The Python with torch; "" = not configured.
     std::filesystem::path models_dir;        // Where a trained CNN is copied for the custom-model mode.
     bool speak = true;                       // Play audio cues for the phases on the headset (pw-play).
@@ -263,6 +267,10 @@ public:
     std::optional<Trained> train_correction(std::string *error = nullptr);
     bool train_cnn(int epochs = 0, std::string *error = nullptr);
     void cancel_cnn();
+    // Installs PyTorch into <data dir>/pytorch in the background (install_pytorch.sh next to the trainer script; about
+    // 250 MB to download). Only for when there is no Python with torch.
+    bool install_pytorch(std::string *error = nullptr);
+    void cancel_pytorch();
 
     // The model library.
     std::vector<ModelInfo> models() const;   // Newest first.

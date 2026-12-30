@@ -865,7 +865,19 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     view.render(c, s, rates(), std::nullopt);
     found = train_actions(view);
     CHECK_FALSE(found.count("train_model"));
+    CHECK_FALSE(found.count("install_pytorch"));
     CHECK(found.count("train_correction"));
+
+    // If it can be installed, there is a button for it, and one to cancel.
+    s.train.setup_available = true;
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(train_actions(view).count("install_pytorch"));
+    s.train.setup_running = true;
+    s.train.setup_text = "Downloading Python (2/3)";
+    view.render(c, s, rates(), std::nullopt);
+    found = train_actions(view);
+    CHECK(found.count("cancel_pytorch"));
+    CHECK_FALSE(found.count("install_pytorch"));
 }
 
 TEST_CASE("while a step records, the Train page shows the prompt, a strength bar the camera, Skip and Stop") {

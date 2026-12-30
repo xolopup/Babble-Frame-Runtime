@@ -17,6 +17,7 @@
 #include "core/paths.h"
 #include "core/threading.h"
 #include "model/executorch_runner.h"
+#include "model/onnx_runner.h"
 #include "model/pipeline.h"
 #include "platform/app_launcher.h"
 #include "platform/diagnostics.h"
@@ -529,6 +530,8 @@ int main(int argc, char **argv) {
         if (py.rfind("~/", 0) == 0 && getenv("HOME"))
             py = std::string(getenv("HOME")) + py.substr(1);
         td.python = py;
+        if (std::string why; !OnnxRunner::available(&why))
+            td.no_models = why;
         td.models_dir = paths::config_dir() / "models";
         td.speak = tcfg.value("speak", true);
         td.base_model = [&face_model_id] { return face_model_id ? face_model_id() : std::string(); };
@@ -1208,6 +1211,10 @@ int main(int argc, char **argv) {
             set_correction(std::nullopt);
         } else if (verb == "train_model") {
             ok = trainer->train_cnn(0, &err);
+        } else if (verb == "install_pytorch") {
+            ok = trainer->install_pytorch(&err);
+        } else if (verb == "cancel_pytorch") {
+            trainer->cancel_pytorch();
         } else if (verb == "cancel_model") {
             trainer->cancel_cnn();
         } else if (verb == "use_model") {   // A library model by id, or the open set's newest add-on.
@@ -2050,6 +2057,9 @@ int main(int argc, char **argv) {
                 tv.cnn_available = ts.cnn_available;
                 tv.cnn_running = ts.cnn_running;
                 tv.cnn_unavailable = ts.cnn_unavailable;
+                tv.setup_available = ts.setup_available;
+                tv.setup_running = ts.setup_running;
+                tv.setup_text = ts.setup_text;
                 tv.cnn_text = ts.cnn_text;
                 tv.cnn_model = ts.cnn_model;
                 tv.cnn_active = !ts.active_addon.empty();

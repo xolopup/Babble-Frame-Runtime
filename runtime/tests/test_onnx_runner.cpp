@@ -24,6 +24,8 @@ using babble_test::mean_model;
 TEST_CASE("onnx runner: a missing library or file gives a clear error") {
     std::string why, version;
     if (!OnnxRunner::available(&why, &version)) {
+        // The checks of a build set this: add-on models must run there (tools/check_build.sh).
+        REQUIRE_MESSAGE(!getenv("BABBLE_REQUIRE_ONNX"), why);
         CHECK_FALSE(why.empty());
         OnnxRunner r;
         CHECK_FALSE(r.load("/nonexistent.onnx"));

@@ -389,6 +389,9 @@ json to_json(const Status &s) {
             {"active_addon", s.active_addon},
             {"cnn_available", s.cnn_available},
             {"cnn_unavailable", s.cnn_unavailable},
+            {"setup_available", s.setup_available},
+            {"setup_running", s.setup_running},
+            {"setup_text", s.setup_text},
             {"cnn_running", s.cnn_running},
             {"cnn_progress", s.cnn_progress},
             {"cnn_text", s.cnn_text},
@@ -446,7 +449,19 @@ struct Trainer::Impl {
     std::string cnn_out_buf;
     float cnn_progress = 0;
     std::string cnn_text;
+    std::unique_ptr<Process> setup;   // install_pytorch.sh
+    std::string setup_out, setup_text;
     std::string message;
+
+    fs::path pytorch_dir() const { return deps.data_dir / "pytorch"; }
+    fs::path setup_script() const { return deps.script.parent_path() / "install_pytorch.sh"; }
+    // The Python with torch: the configured one, else the one from install_pytorch(); "" if neither exists.
+    std::string python() const {
+        if (!deps.python.empty() && fs::exists(deps.python))
+            return deps.python;
+        const fs::path p = pytorch_dir() / "venv/bin/python";
+        return fs::exists(pytorch_dir() / "ok") && fs::exists(p) ? p.string() : std::string();
+    }
 
     fs::path training_dir() const { return deps.data_dir / "training"; }
     fs::path sets_dir() const { return training_dir() / "sets"; }
@@ -988,6 +1003,10 @@ void Trainer::stop() {
         impl_->cnn->terminate(1000);
         impl_->end_cnn(false);
     }
+    if (impl_->setup) {
+        impl_->setup->terminate(2000);
+        impl_->setup.reset();
+    }
 }
 
 // ---- Sets ----------------------------------------------------------------------------------------------------------
@@ -1341,6 +1360,27 @@ void Trainer::tick(uint64_t now) {
                 }
             }
         }
+        // The PyTorch installer prints a line per step; the last one is the result.
+        if (im.setup) {
+            const bool ended = !im.setup->running();   // Before the read, so that the last line is not missed.
+            im.setup_out += im.setup->read_stdout();
+            size_t nl;
+            while ((nl = im.setup_out.find('\n')) != std::string::npos) {
+                if (nl > 0)
+                    im.setup_text = im.setup_out.substr(0, nl);
+                im.setup_out.erase(0, nl + 1);
+            }
+            if (ended) {
+                if (im.setup->exit_code() == 0 && !im.python().empty()) {
+                    im.message = "PyTorch is installed; you can train an add-on model now";
+                    im.setup_text.clear();
+                } else {
+                    im.message = "PyTorch was not installed: " + im.setup_text;
+                }
+                LOG.info("training: %s", im.message.c_str());
+                im.setup.reset();
+            }
+        }
         // The CNN trainer's progress lines.
         if (im.cnn) {
             im.cnn_out_buf += im.cnn->read_stdout();
@@ -1426,10 +1466,16 @@ Status Trainer::status() const {
     if (const ModelInfo *m = im.find_model(corr))
         s.correction_error = m->error_after;
     std::string why;
-    if (im.deps.python.empty() || !fs::exists(im.deps.python))
-        why = "Python with PyTorch not found (" + (im.deps.python.empty() ? std::string("not set") : im.deps.python) + ")";
-    else if (!fs::exists(im.deps.script))
+    if (!im.deps.no_models.empty()) {
+        why = "Add-on models do not work in this build: " + im.deps.no_models;
+    } else if (!fs::exists(im.deps.script)) {
         why = "train_face.py not found";
+    } else if (im.python().empty()) {
+        s.setup_available = fs::exists(im.setup_script());
+        why = s.setup_available ? "Training needs PyTorch: a one-time download of about 250 MB" : "PyTorch not found";
+    }
+    s.setup_running = im.setup != nullptr;
+    s.setup_text = im.setup_text;
     s.cnn_available = why.empty();
     s.cnn_unavailable = why;
     s.cnn_running = im.cnn != nullptr;
@@ -1711,7 +1757,7 @@ bool Trainer::train_cnn(int epochs, std::string *error) {
     const fs::path out = im.library_dir() / id;
     std::error_code ec;
     fs::create_directories(out, ec);
-    std::vector<std::string> argv = {"nice", "-n", "15", im.deps.python, im.deps.script.string(),
+    std::vector<std::string> argv = {"nice", "-n", "15", im.python(), im.deps.script.string(),
                                      "--addon", "--session", im.set_dir.string(), "--out", out.string(), "--threads", "4"};
     if (epochs > 0) {
         argv.push_back("--epochs");
@@ -1748,6 +1794,49 @@ void Trainer::cancel_cnn() {
         impl_->end_cnn(false);
         impl_->cnn_text = "cancelled";
         impl_->message = "Model training cancelled";
+    }
+}
+
+bool Trainer::install_pytorch(std::string *error) {
+    const Status st = status();
+    std::lock_guard lock(impl_->mu);
+    Impl &im = *impl_;
+    if (im.setup) {
+        fail_with(error, "already installing PyTorch");
+        return false;
+    }
+    if (!st.setup_available) {
+        fail_with(error, st.cnn_available ? "PyTorch is already there" : st.cnn_unavailable);
+        return false;
+    }
+    std::error_code ec;
+    fs::create_directories(im.pytorch_dir(), ec);
+    const fs::path log = im.pytorch_dir() / "install.log";
+    fs::remove(log, ec);
+    Process::Options opt;
+    opt.stdout_pipe = true;
+    opt.stderr_file = log.string();
+    auto p = std::make_unique<Process>();
+    std::string err;
+    if (!p->spawn({"nice", "-n", "15", "bash", im.setup_script().string(), im.pytorch_dir().string()}, opt, &err)) {
+        fail_with(error, "cannot start the installer: " + err);
+        return false;
+    }
+    im.setup = std::move(p);
+    im.setup_out.clear();
+    im.setup_text = "Starting";
+    im.message = "Installing PyTorch; this can take a few minutes";
+    LOG.info("training: installing PyTorch into %s", im.pytorch_dir().c_str());
+    return true;
+}
+
+void Trainer::cancel_pytorch() {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->setup) {
+        impl_->setup->terminate(5000);
+        impl_->setup.reset();
+        impl_->setup_text.clear();
+        impl_->message = "PyTorch installation cancelled";
     }
 }
 

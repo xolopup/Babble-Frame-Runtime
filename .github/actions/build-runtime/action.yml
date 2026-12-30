@@ -88,6 +88,10 @@ runs:
         CMAKE_GENERATOR: Ninja
       run: tools/build_executorch.sh "${{ steps.paths.outputs.et-prefix }}"
 
+    - name: Get ONNX Runtime
+      shell: bash
+      run: tools/get_onnxruntime.sh "${RUNNER_TEMP}/onnxruntime"
+
     - name: Configure
       shell: bash
       run: >-
@@ -96,6 +100,8 @@ runs:
         -DBABBLE_EXECUTORCH_PREFIX=${{ steps.paths.outputs.et-prefix }}
         "-DBABBLE_VERSION=${{ inputs.version }}"
         -DBABBLE_PROFILE=${{ inputs.profile }}
+        "-DBABBLE_ONNXRUNTIME_DIR=${RUNNER_TEMP}/onnxruntime"
+        -DBABBLE_REQUIRE_ONNXRUNTIME=ON
         "-DBABBLE_UPDATE_REPO=${{ inputs.update-repo }}"
 
     - name: Build runtime, driver shim and driver folder

@@ -384,6 +384,65 @@ TEST_CASE("training: takes of older runtimes still train a correction, and add-o
     fs::remove_all(data);
 }
 
+TEST_CASE("training: PyTorch installs from the Train page when it is missing") {
+    const fs::path data = temp_data("pytorch");
+    const fs::path scripts = data / "scripts";
+    fs::create_directories(scripts);
+    std::ofstream(scripts / "train_face.py") << "";
+    train::TrainerDeps deps;
+    deps.data_dir = data;
+    deps.script = scripts / "train_face.py";
+    deps.python = "/nonexistent/python";
+    deps.speak = false;
+    const auto wait = [](train::Trainer &t, auto done) {
+        for (int i = 0; i < 1000 && !done(t.status()); i++) {
+            t.tick(mono_ns());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return done(t.status());
+    };
+    const auto write_script = [&](const std::string &body) {
+        std::ofstream(scripts / "install_pytorch.sh") << body;
+    };
+    std::string err;
+    train::Trainer t(deps);
+    CHECK_FALSE(t.status().cnn_available);
+    CHECK_FALSE(t.status().setup_available);   // No installer script.
+    CHECK_FALSE(t.install_pytorch(&err));
+
+    write_script("echo 'Downloading (1/3)'\necho 'The download failed'\nexit 1\n");
+    CHECK(t.status().setup_available);
+    REQUIRE_MESSAGE(t.install_pytorch(&err), err);
+    CHECK(t.status().setup_running);
+    CHECK_FALSE(t.install_pytorch(&err));   // Only one at a time.
+    REQUIRE(wait(t, [](const train::Status &s) { return !s.setup_running; }));
+    CHECK(t.status().message == "PyTorch was not installed: The download failed");
+    CHECK(t.status().setup_text == "The download failed");
+    CHECK(t.status().setup_available);
+
+    write_script("echo 'Downloading (1/3)'\nexec sleep 60\n");
+    REQUIRE(t.install_pytorch(&err));
+    REQUIRE(wait(t, [](const train::Status &s) { return s.setup_text == "Downloading (1/3)"; }));
+    t.cancel_pytorch();
+    CHECK_FALSE(t.status().setup_running);
+
+    write_script("mkdir -p \"$1/venv/bin\"\ntouch \"$1/venv/bin/python\" \"$1/ok\"\necho 'PyTorch is installed'\n");
+    REQUIRE(t.install_pytorch(&err));
+    REQUIRE(wait(t, [](const train::Status &s) { return !s.setup_running; }));
+    CHECK(t.status().cnn_available);
+    CHECK_FALSE(t.status().setup_available);
+    CHECK_FALSE(t.install_pytorch(&err));
+
+    // A build that cannot run ONNX models offers neither training nor the download.
+    deps.no_models = "no ONNX Runtime";
+    fs::remove(data / "pytorch" / "ok");
+    train::Trainer none(deps);
+    CHECK_FALSE(none.status().cnn_available);
+    CHECK_FALSE(none.status().setup_available);
+    CHECK(none.status().cnn_unavailable.find("no ONNX Runtime") != std::string::npos);
+    fs::remove_all(data);
+}
+
 TEST_CASE("training: skip goes on with the next step and keeps the earlier take") {
     const fs::path data = temp_data("skip");
     const std::string name = fast_session(data);

@@ -49,8 +49,9 @@
         B.$('tc-train').onclick = () => act('train_and_use_correction');
         B.$('tc-train-only').onclick = () => act('train_correction');
         B.$('tc-remove').onclick = () => act('remove_correction', 'Correction off');
+        B.$('tm-setup').onclick = () => act('install_pytorch', 'Installing PyTorch on the headset');
         B.$('tm-train').onclick = () => act('train_model', 'Training started on the headset');
-        B.$('tm-cancel').onclick = () => act('cancel_model');
+        B.$('tm-cancel').onclick = () => act(st.setup_running ? 'cancel_pytorch' : 'cancel_model');
         B.$('tm-use').onclick = () => (st.active_addon ? act('remove_addon', 'Add-on off') : act('use_model', 'Using the add-on'));
         B.$('tm-builtin').onclick = () => act('use_builtin_model', 'Switching to the built-in model');
         try { B.$('tp-voice').checked = localStorage.getItem('babble.trainVoice') === '1'; } catch (e) { /* No storage. */ }
@@ -193,15 +194,18 @@
         B.$('tc-text').textContent = (active ? `in use: ${active.name}` : st.correction_active ? 'in use: a correction from an older version' : '') +
             (st.correction_ready ? `${active || st.correction_active ? ' · ' : ''}this set's newest: mean error ${st.correction_error.toFixed(3)}` : '');
         const mb = B.$('tm-badge');
-        mb.textContent = st.cnn_running ? 'training' : st.active_addon ? 'on' : !st.cnn_available ? 'unavailable' : st.cnn_model ? 'trained, off' : 'not trained';
+        mb.textContent = st.setup_running ? 'installing PyTorch' : st.cnn_running ? 'training' : st.active_addon ? 'on' : !st.cnn_available ? 'unavailable' : st.cnn_model ? 'trained, off' : 'not trained';
         mb.className = 'badge ' + (st.cnn_running ? 'warn' : st.active_addon ? 'ok' : '');
         B.$('tm-use').textContent = st.active_addon ? 'Turn add-on off' : 'Use';
         B.$('tm-use').disabled = recording || (!st.active_addon && !st.cnn_model);
         B.$('tm-train').disabled = recording || st.cnn_running || !st.cnn_available;
-        B.$('tm-cancel').disabled = !st.cnn_running;
+        B.$('tm-setup').hidden = !st.setup_available;
+        B.$('tm-setup').disabled = st.setup_running;
+        B.$('tm-cancel').disabled = !st.cnn_running && !st.setup_running;
         B.$('tm-builtin').hidden = !st.base_model.startsWith('custom:');
         B.$('tm-bar').style.width = ((st.cnn_running ? st.cnn_progress : st.cnn_model ? 1 : 0) * 100).toFixed(0) + '%';
-        B.$('tm-text').textContent = st.cnn_available ? st.cnn_text : st.cnn_unavailable;
+        B.$('tm-text').textContent = st.cnn_available ? st.cnn_text :
+            st.setup_running || st.setup_text ? st.setup_text : st.cnn_unavailable;
         B.$('tr-message').textContent = st.message;
     }
 

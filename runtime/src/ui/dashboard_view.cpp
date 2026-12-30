@@ -1641,7 +1641,13 @@ void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, f
         draw_wrapped(c, regular_, tx, card.y + 74, inner, "Adds detail to the built-in model. Takes up to 20 minutes.", 20,
                      kMuted, 26, 2);
         const float by = card.y + 172;
-        if (!t.cnn_available) {
+        if (t.setup_running || t.setup_available) {
+            const std::string text = t.setup_running || !t.setup_text.empty() ? t.setup_text : t.cnn_unavailable;
+            draw_wrapped(c, regular_, tx, card.y + 134, inner, text, 20, t.setup_running ? kText : kMuted, 26, 2);
+            const std::string label = t.setup_running ? "Cancel" : "Install PyTorch";
+            train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, by, label, false, true),
+                      t.setup_running ? "cancel_pytorch" : "install_pytorch");
+        } else if (!t.cnn_available) {
             // The button is grey, and the reason replaces the progress.
             draw_wrapped(c, regular_, tx, card.y + 134, inner,
                          t.cnn_unavailable.empty() ? "Not available on this headset." : t.cnn_unavailable, 20, kGrey,

@@ -102,8 +102,8 @@ jobs:
           version: ${{ steps.version.outputs.version }}
           profile: release
 
-      - name: Run the unit tests
-        run: build/runtime/babble_tests
+      - name: Run the tests, and train and run an add-on model
+        run: tools/check_build.sh build --train
 
       # The tarball holds the babble/ driver folder and the scripts that install it by hand.
       - name: Package driver folder

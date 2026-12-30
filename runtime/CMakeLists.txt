@@ -130,15 +130,18 @@ target_include_directories(babble_core
 target_compile_options(babble_core PUBLIC -Wall -Wextra -Wno-unused-parameter)
 # ONNX Runtime for custom ONNX face models. Only its headers are needed to build: the runtime loads the library at
 # run time (dlopen), and the driver package gets a copy of it next to babble-runtime (see driver/CMakeLists.txt).
-# The folder has include/ and lib/libonnxruntime.so (from Microsoft's Microsoft.ML.OnnxRuntime NuGet package).
+# The folder has include/ and lib/libonnxruntime.so (tools/get_onnxruntime.sh downloads it).
 set(BABBLE_ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../onnxruntime" CACHE PATH
     "ONNX Runtime folder with include/ and lib/ (optional: without it, ONNX models are not supported)")
+option(BABBLE_REQUIRE_ONNXRUNTIME "Stop if ONNX Runtime is missing (release builds)" OFF)
 if(EXISTS "${BABBLE_ONNXRUNTIME_DIR}/include/onnxruntime_c_api.h")
     message(STATUS "ONNX Runtime headers: ${BABBLE_ONNXRUNTIME_DIR}/include")
     target_include_directories(babble_core SYSTEM PRIVATE ${BABBLE_ONNXRUNTIME_DIR}/include)
     # The build tree's copy, so the tests find the library without a package.
     set_source_files_properties(src/model/onnx_runner.cpp PROPERTIES
         COMPILE_DEFINITIONS "BABBLE_ONNXRUNTIME_LIB_DIR=\"${BABBLE_ONNXRUNTIME_DIR}/lib\"")
+elseif(BABBLE_REQUIRE_ONNXRUNTIME)
+    message(FATAL_ERROR "ONNX Runtime not found at ${BABBLE_ONNXRUNTIME_DIR} (see tools/get_onnxruntime.sh)")
 else()
     message(STATUS "ONNX Runtime not found at ${BABBLE_ONNXRUNTIME_DIR}: custom ONNX models are not supported")
 endif()

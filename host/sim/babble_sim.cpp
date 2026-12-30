@@ -534,6 +534,10 @@ int main(int argc, char **argv) {
             set_corr(std::nullopt);
         else if (verb == "train_model")
             ok = trainer.train_cnn(3, &err);
+        else if (verb == "install_pytorch")
+            ok = trainer.install_pytorch(&err);
+        else if (verb == "cancel_pytorch")
+            trainer.cancel_pytorch();
         else if (verb == "cancel_model")
             trainer.cancel_cnn();
         else if (verb == "rename_model") {

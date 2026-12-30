@@ -180,6 +180,8 @@ struct TrainView {
     float correction_error = 0;
     bool cnn_available = false, cnn_running = false, cnn_active = false;   // The add-on model.
     std::string cnn_unavailable, cnn_text, cnn_model;
+    bool setup_available = false, setup_running = false;   // PyTorch is missing and can be installed.
+    std::string setup_text;
     float cnn_progress = 0;
     std::string message;
     bool operator==(const TrainView &) const = default;

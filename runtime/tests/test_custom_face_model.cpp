@@ -3,9 +3,11 @@
 
 #include <doctest/doctest.h>
 
+#include "core/clock.h"
 #include "core/metrics.h"
 #include "model/babble_mono_face.h"
 #include "model/onnx_runner.h"
+#include "remap/remap.h"
 #include "state/expression_state.h"
 
 #include "onnx_test_model.h"
@@ -15,6 +17,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
+#include <thread>
 
 using namespace babble;
 using json = nlohmann::json;
@@ -119,4 +124,78 @@ TEST_CASE("the face pipeline runs a custom ONNX model and switches models live")
     CHECK(bad->info()["addon_model"] == "");
     CHECK_FALSE(bad->info()["addon_error"].get<std::string>().empty());
     std::filesystem::remove_all(dir);
+}
+
+// tools/check_build.sh trains an add-on model with train_face.py and passes its folder. Its reference images go through
+// the running pipeline and the remap stage, which must give the values that PyTorch gave.
+TEST_CASE("the face pipeline runs a trained add-on beside the built-in model") {
+    const char *folder = getenv("BABBLE_TEST_ADDON");
+    if (!folder)
+        return;
+    const std::filesystem::path dir = folder;
+    const json ref = json::parse(std::ifstream(dir / "reference.json"));
+    const json names = json::parse(std::ifstream(dir / "personal.json"))["outputs"];
+    const uint32_t w = ref["width"], h = ref["height"];
+    std::ifstream images(dir / "reference_inputs.bin", std::ios::binary);
+    const std::vector<uint8_t> px((std::istreambuf_iterator<char>(images)), {});
+    REQUIRE(ref["outputs"].size() > 0);
+    REQUIRE(px.size() == ref["outputs"].size() * w * h);
+
+    const json threads = json::object();
+    ExpressionState state;
+    StatsRegistry stats;
+    LatestSlot<StereoFrame> slot;
+    const json cfg = {{"from", "face"},       {"model", "face_mono_224_fp16.pte"},
+                      {"one_euro", false},    {"calibration", {{"mode", "raw"}}}};
+    PipelineDeps deps{"face", threads, [&](const std::string &) { return &slot; }, state, stats, {}, BABBLE_MODELS_DIR};
+    BabbleMonoFace p(cfg, std::move(deps));
+    REQUIRE(p.init());
+    p.start();
+    remap::Engine engine;
+    engine.set_profile({});
+    // Shows image i to the pipeline and returns what the remap stage makes of it.
+    const auto show = [&](size_t i) {
+        auto f = std::make_shared<Frame>();
+        f->width = f->stride = w;
+        f->height = h;
+        f->data = px.data() + i * w * h;
+        f->size = size_t(w) * h;
+        f->capture_ns = mono_ns();
+        const uint64_t t = f->capture_ns;
+        slot.put({f, nullptr, t});
+        ExpressionState::Snapshot snap;
+        for (int k = 0; k < 2000; k++) {   // At most 10 s, for a slow first run.
+            state.snapshot(snap);
+            const auto it = std::find(snap.names.begin(), snap.names.end(), "jawOpen");
+            if (it != snap.names.end() && snap.signals[size_t(it - snap.names.begin())].t_ns == t)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        std::vector<remap::Engine::Output> out;
+        engine.process(snap, mono_ns(), out);
+        std::map<std::string, float> values;
+        for (const auto &o : out)
+            values[o.name] = o.mapped.value;
+        return values;
+    };
+    const auto before = show(0);
+    REQUIRE(before.count("jawOpen"));
+    REQUIRE(p.set_option("addon_model", (dir / "personal.onnx").string()));
+    for (size_t i = 0; i < ref["outputs"].size(); i++) {
+        const auto values = show(i);
+        for (size_t k = 0; k < names.size(); k++) {
+            const std::string name = names[k];
+            CAPTURE(name);
+            REQUIRE(values.count(name));
+            CHECK(std::abs(values.at(name) - std::clamp(ref["outputs"][i][k].get<float>(), 0.0f, 1.0f)) < 0.01f);
+        }
+    }
+    CHECK(p.info()["addon_error"] == "");
+    CHECK(p.info()["addon_shapes"] == names);
+    // Off again: the built-in values are back.
+    REQUIRE(p.set_option("addon_model", ""));
+    const auto after = show(0);
+    for (const auto &[name, v] : before)
+        CHECK_MESSAGE(after.at(name) == Approx(v).epsilon(0.01), name);
+    p.stop();
 }
