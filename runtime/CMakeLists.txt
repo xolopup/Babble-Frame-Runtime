@@ -164,13 +164,15 @@ set_target_properties(babble_runtime PROPERTIES OUTPUT_NAME babble-runtime
     BUILD_RPATH "${THIRD_PARTY}/openvr/lib/linuxarm64" INSTALL_RPATH "$ORIGIN")
 target_link_options(babble_runtime PRIVATE "-Wl,-rpath,$ORIGIN"
     $<$<CONFIG:Release>:-Wl,--strip-all>
-    # Export only our own functions, for the names in crash backtraces. Never use -rdynamic here: it also exports the
-    # static libstdc++, and a library that uses the libstdc++ of the OS (ONNX Runtime) then calls into both and crashes.
-    "-Wl,--dynamic-list=${CMAKE_CURRENT_SOURCE_DIR}/exports.list")
-set_property(TARGET babble_runtime APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.list)
+    -rdynamic)   # This option puts function names in crash backtraces.
 if(NOT BABBLE_ASAN)
     # Link libstdc++ statically because the binary must not use the libstdc++ of the OS.
-    target_link_options(babble_runtime PRIVATE -static-libstdc++ -static-libgcc)
+    # Do not export that copy. The linker does so by itself for libopenvr_api.so, which uses libstdc++, and a library
+    # that uses the libstdc++ of the OS (ONNX Runtime) then calls into both copies and crashes. Only a version script
+    # hides it; --dynamic-list does not.
+    target_link_options(babble_runtime PRIVATE -static-libstdc++ -static-libgcc
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    set_property(TARGET babble_runtime APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
 endif()
 
 # This development tool renders the dashboard pages to PNG without SteamVR.

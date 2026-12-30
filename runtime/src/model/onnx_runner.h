@@ -4,7 +4,7 @@
 // without it and only ONNX models need it. The library is libonnxruntime.so.1 next to the babble-runtime binary
 // (the build copies it there), or the file in $BABBLE_ONNXRUNTIME, or the build tree's copy for tests.
 // It uses the libstdc++ of the OS while babble-runtime has its own, so babble-runtime must not export its copy (see
-// runtime/exports.list).
+// runtime/exports.map).
 
 #include "model/model_runner.h"
 

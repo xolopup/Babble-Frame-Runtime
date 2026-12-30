@@ -1,0 +1,9 @@
+/* The functions babble-runtime exports, for the names in crash backtraces. Everything else stays hidden. */
+{
+  global:
+    main;
+    _ZN6babble*;
+    _ZNK6babble*;
+  local:
+    *;
+};
