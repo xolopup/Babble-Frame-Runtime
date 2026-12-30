@@ -60,7 +60,9 @@ add_library(babble_core STATIC
     src/model/babble_mono_face.cpp
     src/model/model_spec.cpp
     src/model/onnx_runner.cpp
+    src/model/face_head.cpp
     src/train/trainer.cpp
+    src/train/face_adapt.cpp
     src/train/eye_calib.cpp
     src/model/postprocess/face_post.cpp
     src/model/postprocess/one_euro.cpp
@@ -235,6 +237,7 @@ if(BABBLE_TESTS)
         tests/test_onnx_runner.cpp
         tests/test_custom_face_model.cpp
         tests/test_trainer.cpp
+        tests/test_face_adapt.cpp
         tests/test_eye_calib.cpp
         tests/test_osc_router.cpp
         tests/test_web.cpp

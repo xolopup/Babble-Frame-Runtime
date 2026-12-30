@@ -6,6 +6,7 @@
 #include "core/clock.h"
 #include "core/metrics.h"
 #include "model/babble_mono_face.h"
+#include "model/face_head.h"
 #include "model/onnx_runner.h"
 #include "remap/remap.h"
 #include "state/expression_state.h"
@@ -123,6 +124,38 @@ TEST_CASE("the face pipeline runs a custom ONNX model and switches models live")
     CHECK(bad->info()["active"] == "builtin");
     CHECK(bad->info()["addon_model"] == "");
     CHECK_FALSE(bad->info()["addon_error"].get<std::string>().empty());
+
+    // An adapted model is the shipped newer model with a last layer of its own, which can have new shapes.
+    std::string err;
+    auto head = face::FaceHead::load(std::filesystem::path(BABBLE_MODELS_DIR) / "face_vit_240.head", &err);
+    REQUIRE_MESSAGE(head, err);
+    head->outputs[38] = "jawClench";   // Was tongueRoll, which the model does not know.
+    REQUIRE(head->save(dir / "mine.head"));
+    const json adapted_cfg = {{"model_source", "adapted"}, {"adapted_model", "face_vit_240_int8.onnx"},
+                              {"adapted_head", (dir / "mine.head").string()}, {"adapted_cpus", {0}}};
+    auto adapted = make(adapted_cfg);
+    info = adapted->info();
+    CHECK(info["error"] == "");
+    CHECK(info["active"] == "adapted");
+    CHECK(info["model"] == "mine.head");
+    CHECK(info["input"] == json{1, 1, 240, 240});
+    CHECK(info["outputs"] == 45);
+    CHECK(has("jawClench"));
+    in.resize(240 * 240);
+    adapted->prepare(f, in.data());
+    CHECK(in[0] == Approx(100.0f / 255));
+    CHECK_FALSE(adapted->set_option("adapted_head", 5));
+    CHECK(adapted->set_option("model_source", "builtin"));
+    CHECK(adapted->info()["model_source"] == "builtin");
+    // Without a layer, or with a broken one, the built-in model runs.
+    for (const char *file : {"", "broken.onnx", "none.head"}) {
+        CAPTURE(file);
+        json cfg = adapted_cfg;
+        cfg["adapted_head"] = *file ? (dir / file).string() : "";
+        auto q = make(cfg);
+        CHECK(q->info()["active"] == "builtin");
+        CHECK_FALSE(q->info()["error"].get<std::string>().empty());
+    }
     std::filesystem::remove_all(dir);
 }
 

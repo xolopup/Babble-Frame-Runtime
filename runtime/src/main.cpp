@@ -31,6 +31,7 @@
 #include "osc_router/osc_router.h"
 #include "remap/remap.h"
 #include "train/eye_calib.h"
+#include "train/face_adapt.h"
 #include "train/trainer.h"
 #include "web/web_ui.h"
 #include "sink/babble_osc_sink.h"
@@ -544,6 +545,15 @@ int main(int argc, char **argv) {
         };
         td.cpus = cpu_list("cpus");
         td.cpus_worn = cpu_list("cpus_worn");
+        td.cpus_adapt = cpu_list("cpus_adapt");
+        // "Adapt to my face" needs the newer face model and its last layer.
+        const json fcfg = section(cfg, "pipelines")["face"];
+        const auto shipped = paths::resource_dir() / "models" / fcfg.value("adapted_model", "face_vit_240_int8.onnx");
+        td.face_head = paths::resource_dir() / "models" / "face_vit_240.head";
+        if (td.no_models.empty() && std::filesystem::exists(shipped) && std::filesystem::exists(td.face_head))
+            td.face_features = [shipped, threads = std::max(1, int(td.cpus_adapt.size()))](std::string *error) {
+                return train::load_face_features(shipped.string(), threads, error);
+            };
         td.worn = [&training_worn] { return training_worn.load(); };
         td.base_model = [&face_model_id] { return face_model_id ? face_model_id() : std::string(); };
         td.addon_model = [&face_addon] { return face_addon ? face_addon() : std::string(); };
@@ -1159,6 +1169,21 @@ int main(int argc, char **argv) {
                 set_correction(std::move(c));
             return c.has_value();
         };
+        const auto use_adapted = [&](const std::string &id) {
+            if (id.empty()) {
+                err = "adapt the model to your face first";
+                return false;
+            }
+            auto name = trainer->install_model(id, &err);
+            if (!name)
+                return false;
+            // Corrections and add-ons are for the built-in model only.
+            set_correction(std::nullopt);
+            apply_setting("/pipelines/face/addon_model", "", origin);
+            apply_setting("/pipelines/face/adapted_head", *name, origin);
+            apply_setting("/pipelines/face/model_source", "adapted", origin);
+            return true;
+        };
         const auto use_personal = [&](const std::string &id) {
             if (id.empty()) {
                 err = "this set has no full model";
@@ -1224,6 +1249,12 @@ int main(int argc, char **argv) {
             ok = use_correction(trainer->latest_model("correction"));
         } else if (verb == "remove_correction") {
             set_correction(std::nullopt);
+        } else if (verb == "adapt") {   // web_tick uses the new model when it is ready.
+            ok = trainer->adapt(&err);
+        } else if (verb == "cancel_adapt") {
+            trainer->cancel_adapt();
+        } else if (verb == "use_adapted") {
+            ok = use_adapted(trainer->latest_model("adapted"));
         } else if (verb == "train_model") {
             ok = trainer->train_cnn(0, &err);
         } else if (verb == "install_pytorch") {
@@ -1239,6 +1270,8 @@ int main(int argc, char **argv) {
                 err = "no model " + arg + " in the library";
             } else if (m && m->kind == "correction") {
                 ok = use_correction(arg);
+            } else if (m && m->kind == "adapted") {
+                ok = use_adapted(arg);
             } else if (m && m->kind == "personal") {
                 ok = use_personal(arg);
             } else {
@@ -1256,6 +1289,8 @@ int main(int argc, char **argv) {
                 set_correction(std::nullopt);
             if (!arg.empty() && trainer->status().active_addon == arg)
                 apply_setting("/pipelines/face/addon_model", "", origin);
+            if (!arg.empty() && trainer->status().active_adapted == arg)
+                apply_setting("/pipelines/face/model_source", "builtin", origin);
             ok = trainer->delete_model(arg, &err);
         } else {
             ok = false;
@@ -1413,13 +1448,15 @@ int main(int argc, char **argv) {
             trainer->tick(mono_ns());
             if (const std::string id = trainer->take_replacement_addon(); !id.empty())
                 train_action("use_model:" + id, Origin::Web);
-            // Corrections and add-ons are for the built-in model only: switching to a personal model (from any page)
+            if (const std::string id = trainer->take_adapted(); !id.empty())
+                train_action("use_model:" + id, Origin::Web);
+            // Corrections and add-ons are for the built-in model only: switching to another model (from any page)
             // turns them off.
-            if (cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) == "custom" &&
+            if (cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) != "builtin" &&
                 !cfg.value(json::json_pointer("/pipelines/face/addon_model"), std::string()).empty())
                 apply_setting("/pipelines/face/addon_model", "", Origin::Web);
             if (remap_stage.profile().correction.enabled &&
-                cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) == "custom") {
+                cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) != "builtin") {
                 remap::Profile p = remap_stage.profile();
                 p.correction.enabled = false;
                 remap_stage.set_profile(std::move(p));
@@ -2068,7 +2105,15 @@ int main(int argc, char **argv) {
                 tv.frames_ok = ts.frames_ok;
                 tv.set = ts.set;
                 for (const auto &s : ts.steps)
-                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality, s.optional, s.other_side});
+                    tv.steps.push_back({s.id, s.label, s.group, s.recorded, s.samples, s.quality, s.optional, s.other_side,
+                                        s.checking, s.judged});
+                tv.adapt_available = ts.adapt_available;
+                tv.adapt_unavailable = ts.adapt_unavailable;
+                tv.adapt_running = ts.adapt_running;
+                tv.adapt_progress = std::round(ts.adapt_progress * 100) / 100;
+                tv.adapt_text = ts.adapt_text;
+                tv.adapt_ready = !ts.adapted_model.empty();
+                tv.adapt_active = !ts.active_adapted.empty();
                 tv.correction_ready = ts.correction_ready;
                 tv.correction_active = ts.correction_active;
                 tv.correction_error = ts.correction_error;

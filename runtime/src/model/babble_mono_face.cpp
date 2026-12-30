@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "core/paths.h"
 #include "model/executorch_runner.h"
+#include "model/face_head.h"
 #include "model/half.h"
 #include "model/image_ops.h"
 #include "model/onnx_runner.h"
@@ -44,7 +45,8 @@ std::string shape_text(const std::vector<int64_t> &s) {
 // One loaded model with everything that running it needs.
 struct BabbleMonoFace::Model {
     std::unique_ptr<IModelRunner> runner;
-    bool custom = false;
+    Kind kind = Kind::Builtin;
+    std::optional<face::FaceHead> head;        // Adapted: the last layer, which makes the values from the model output.
     std::filesystem::path path;
     std::string backend;
     model::ModelSpec spec;
@@ -68,37 +70,43 @@ BabbleMonoFace::BabbleMonoFace(const nlohmann::json &cfg, PipelineDeps deps)
 
 BabbleMonoFace::~BabbleMonoFace() = default;
 
+const char *BabbleMonoFace::kind_name(Kind k) {
+    return k == Kind::Custom ? "custom" : k == Kind::Adapted ? "adapted" : k == Kind::Addon ? "add-on" : "builtin";
+}
+
 std::filesystem::path BabbleMonoFace::models_dir() { return paths::config_dir() / "models"; }
 
-std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, const std::string &custom_path,
+std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, const std::string &path_in,
                                                                   std::string *error) {
-    const bool custom = kind != Kind::Builtin;
     const auto fail = [&](const std::string &msg) {
         if (error)
             *error = msg;
         return nullptr;
     };
     auto m = std::make_unique<Model>();
-    m->custom = custom;
+    m->kind = kind;
     nlohmann::json spec_json = nlohmann::json::object();
-    if (!custom) {
+    if (kind == Kind::Builtin) {
         m->path = model_path("model");
     } else {
-        if (custom_path.empty())
-            return fail("no custom model is chosen");
-        std::filesystem::path p = custom_path;
-        if (custom_path.rfind("~/", 0) == 0 && getenv("HOME"))
-            p = std::filesystem::path(getenv("HOME")) / custom_path.substr(2);
+        if (path_in.empty())
+            return fail(kind == Kind::Adapted ? "the model is not adapted to a face yet" : "no custom model is chosen");
+        std::filesystem::path p = path_in;
+        if (path_in.rfind("~/", 0) == 0 && getenv("HOME"))
+            p = std::filesystem::path(getenv("HOME")) / path_in.substr(2);
         else if (p.is_relative())
             p = models_dir() / p;
         m->path = p;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(p, ec))
             return fail("model " + p.string() + " does not exist");
+        std::string why;
+        if (kind == Kind::Adapted && !(m->head = face::FaceHead::load(p, &why)))
+            return fail(why);
         // The description next to the model, then the inline one from the config.
         std::filesystem::path side = p;
         side.replace_extension(".json");
-        if (std::filesystem::is_regular_file(side, ec)) {
+        if (kind != Kind::Adapted && std::filesystem::is_regular_file(side, ec)) {
             std::ifstream f(side);
             spec_json = nlohmann::json::parse(f, nullptr, false);
             if (spec_json.is_discarded())
@@ -113,11 +121,16 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
         return fail("model description: " + err);
     m->spec = *spec;
 
-    const std::string ext = lower_ext(m->path);
+    const std::filesystem::path file = m->head ? model_path("adapted_model") : m->path;
+    const std::string ext = lower_ext(file);
     if (ext == ".onnx") {
         auto r = std::make_unique<OnnxRunner>();
-        if (!r->load(m->path))
-            return fail(m->path.filename().string() + ": " + r->error());
+        if (m->head) {
+            const auto cpus = cfg_.value("adapted_cpus", std::vector<int>{});
+            r->set_threads(1 + int(cpus.size()), cpus);
+        }
+        if (!r->load(file))
+            return fail(file.filename().string() + ": " + r->error());
         m->runner = std::move(r);
         m->backend = "onnx";
     } else if (ext == ".pte") {
@@ -152,6 +165,9 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
         return fail("output_index " + std::to_string(m->spec.output_index) + " but the model has " +
                     std::to_string(outs.size()) + " outputs");
     m->out_index = m->spec.output_index;
+    for (size_t i = 0; m->head && i < outs.size(); i++)
+        if (outs[i].name == face::kFeatureOutput)
+            m->out_index = i;
     for (const auto &o : outs) {
         if (!is_float(o.dtype) && o.dtype != DType::U8)
             return fail("model output " + o.name + " must be float32, float16 or uint8");
@@ -159,13 +175,20 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
             return fail("model output " + o.name + " has a dynamic shape " + shape_text(o.shape));
         m->out_buf.emplace_back(o.bytes());
     }
-    const size_t n = outs[m->out_index].elements();
+    if (m->head && (outs[m->out_index].name != face::kFeatureOutput || outs[m->out_index].dtype != DType::F32 ||
+                    outs[m->out_index].elements() != m->head->features))
+        return fail(m->path.filename().string() + " does not fit the face model " + file.filename().string());
+    const size_t n = m->head ? m->head->outputs.size() : outs[m->out_index].elements();
     if (n == 0 || n > kMaxOutputs)
         return fail("the model output has " + std::to_string(n) + " values");
-    const auto names = model::output_names(m->spec, n, face::kShapes, &err);
-    if (!names)
-        return fail(err);
-    m->names = *names;
+    if (m->head) {
+        m->names = m->head->outputs;
+    } else {
+        const auto names = model::output_names(m->spec, n, face::kShapes, &err);
+        if (!names)
+            return fail(err);
+        m->names = *names;
+    }
     for (size_t i = 0; i < n; i++)
         if (!m->names[i].empty()) {
             if (kind == Kind::Addon) {
@@ -187,7 +210,8 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, con
         return fail("calibration mode must be auto, raw or manual");
     if (kind == Kind::Addon)
         mode = face::CalibMode::Raw;   // It learned the user's own full range.
-    m->calibration = std::make_unique<face::Calibration>(n, mode);
+    m->calibration = m->head ? std::make_unique<face::Calibration>(n, mode, m->head->seed)
+                             : std::make_unique<face::Calibration>(n, mode);
     const auto ranges = cal.value("ranges", nlohmann::json::object());
     for (size_t i = 0; i < n; i++) {
         const auto r = ranges.find(m->names[i]);
@@ -217,16 +241,19 @@ bool BabbleMonoFace::init() {
     flip_h_ = flip.find('h') != std::string::npos;
     flip_v_ = flip.find('v') != std::string::npos;
 
-    custom_ = cfg_.value("model_source", "builtin") == "custom";
+    const std::string kind = cfg_.value("model_source", "builtin");
+    kind_ = kind == "custom" ? Kind::Custom : kind == "adapted" ? Kind::Adapted : Kind::Builtin;
     custom_path_ = cfg_.value("custom_model", "");
+    adapted_path_ = cfg_.value("adapted_head", "");
     std::error_code ec;
     std::filesystem::create_directories(models_dir(), ec);   // So that there is a place to copy models to.
 
     std::string err, custom_err;
-    if (custom_) {
-        model_ = load_model(Kind::Custom, custom_path_, &custom_err);
+    if (kind_ != Kind::Builtin) {
+        model_ = load_model(kind_, path_of(kind_), &custom_err);
         if (!model_)
-            LOG.error("pipeline %s: custom model: %s; using the built-in model", name_.c_str(), custom_err.c_str());
+            LOG.error("pipeline %s: %s model: %s; using the built-in model", name_.c_str(), kind_name(kind_),
+                      custom_err.c_str());
     }
     if (!model_) {
         model_ = load_model(Kind::Builtin, "", &err);
@@ -239,7 +266,7 @@ bool BabbleMonoFace::init() {
     const Model &m = *model_;
     LOG.info("pipeline %s: %s face model %s (%s, input %s %s, %zu values) on %s (roi %s, rotate %d, flip %s, gain "
              "%.2f, calibration %s)",
-             name_.c_str(), m.custom ? "custom" : "built-in", m.path.filename().c_str(), m.backend.c_str(),
+             name_.c_str(), kind_name(m.kind), m.path.filename().c_str(), m.backend.c_str(),
              shape_text(m.in_spec.shape).c_str(), m.in_spec.dtype == DType::F16 ? "fp16" : "fp32", m.values.size(),
              source_.c_str(),
              roi_.w ? (std::to_string(roi_.x) + "," + std::to_string(roi_.y) + " " + std::to_string(roi_.w) + "x" +
@@ -248,9 +275,10 @@ bool BabbleMonoFace::init() {
              rot, flip.c_str(), gain_, cfg_.value("calibration", nlohmann::json::object()).value("mode", "auto").c_str());
     {
         std::lock_guard lock(mutex_);
-        info_ = {{"model_source", custom_ ? "custom" : "builtin"},
+        info_ = {{"model_source", kind_name(kind_)},
                  {"custom_model", custom_path_},
-                 {"active", m.custom ? "custom" : "builtin"},
+                 {"adapted_head", adapted_path_},
+                 {"active", kind_name(m.kind)},
                  {"model", m.path.filename().string()},
                  {"backend", m.backend},
                  {"input", m.in_spec.shape},
@@ -275,13 +303,17 @@ bool BabbleMonoFace::set_option(const std::string &key, const nlohmann::json &va
     std::lock_guard lock(mutex_);
     if (key == "model_source" && value.is_string()) {
         const std::string v = value.get<std::string>();
-        if (v != "builtin" && v != "custom")
+        if (v != "builtin" && v != "custom" && v != "adapted")
             return false;
-        custom_ = v == "custom";
+        kind_ = v == "custom" ? Kind::Custom : v == "adapted" ? Kind::Adapted : Kind::Builtin;
     } else if (key == "custom_model" && value.is_string()) {
         custom_path_ = value.get<std::string>();
-        if (!custom_)
+        if (kind_ != Kind::Custom)
             return true;   // Remembered for when the custom model is turned on.
+    } else if (key == "adapted_head" && value.is_string()) {
+        adapted_path_ = value.get<std::string>();
+        if (kind_ != Kind::Adapted)
+            return true;
     } else if (key == "addon_model" && value.is_string()) {
         pending_addon_ = value.get<std::string>();
         has_pending_ = true;
@@ -289,10 +321,11 @@ bool BabbleMonoFace::set_option(const std::string &key, const nlohmann::json &va
     } else {
         return false;
     }
-    pending_ = Request{custom_, custom_path_};
+    pending_ = Request{kind_, path_of(kind_)};
     has_pending_ = true;
-    info_["model_source"] = custom_ ? "custom" : "builtin";
+    info_["model_source"] = kind_name(kind_);
     info_["custom_model"] = custom_path_;
+    info_["adapted_head"] = adapted_path_;
     info_["pending"] = true;
     return true;
 }
@@ -352,12 +385,12 @@ void BabbleMonoFace::apply_pending() {
         has_pending_ = false;
     }
     std::string err;
-    auto next = load_model(req.custom ? Kind::Custom : Kind::Builtin, req.path, &err);
+    auto next = load_model(req.kind, req.path, &err);
     std::lock_guard lock(mutex_);
     info_["pending"] = has_pending_.load();
     if (!next) {
         LOG.error("pipeline %s: cannot switch to the %s model: %s; keeping %s", name_.c_str(),
-                  req.custom ? "custom" : "built-in", err.c_str(), model_->path.filename().c_str());
+                  kind_name(req.kind), err.c_str(), model_->path.filename().c_str());
         info_["error"] = err;
         return;
     }
@@ -377,9 +410,9 @@ void BabbleMonoFace::apply_pending() {
     model_ = std::move(next);
     const Model &m = *model_;
     LOG.info("pipeline %s: switched to the %s model %s (%s, input %s, %zu values)", name_.c_str(),
-             m.custom ? "custom" : "built-in", m.path.filename().c_str(), m.backend.c_str(),
+             kind_name(m.kind), m.path.filename().c_str(), m.backend.c_str(),
              shape_text(m.in_spec.shape).c_str(), m.values.size());
-    info_["active"] = m.custom ? "custom" : "builtin";
+    info_["active"] = kind_name(m.kind);
     info_["model"] = m.path.filename().string();
     info_["backend"] = m.backend;
     info_["input"] = m.in_spec.shape;
@@ -436,6 +469,12 @@ void BabbleMonoFace::prepare(const Frame &f, const Model &m, float *input) {
     const uint32_t ow = uint32_t(shape.width), oh = uint32_t(shape.height);
     small_.resize(size_t(ow) * oh);
     img::Mut small{small_.data(), ow, oh, ow};
+    if (m.head) {   // Through the size of the takes that it learned from, so it sees the same images here.
+        constexpr uint32_t t = face::kTakeSize;
+        take_.resize(size_t(t) * t);
+        img::resize_linear(cur, img::Mut{take_.data(), t, t, t});
+        cur = {take_.data(), t, t, t};
+    }
     img::resize_linear(cur, small);
     model::fill_input(small_.data(), ow, shape, m.spec, input);
 }
@@ -477,7 +516,9 @@ bool BabbleMonoFace::run_model(Model &m, const Frame &f, uint64_t capture_ns) {
         return false;
     const TensorSpec &os = outs[m.out_index];
     const void *raw = m.out_buf[m.out_index].data();
-    if (os.dtype == DType::F16) {
+    if (m.head) {
+        m.head->apply(static_cast<const float *>(raw), m.values.data());
+    } else if (os.dtype == DType::F16) {
         from_half(static_cast<const uint16_t *>(raw), m.values.data(), m.values.size());
     } else if (os.dtype == DType::U8) {
         const auto *u = static_cast<const uint8_t *>(raw);

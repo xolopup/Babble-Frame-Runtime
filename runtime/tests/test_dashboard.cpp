@@ -760,6 +760,7 @@ TrainView train_view() {
     t.correction_error = 0.042f;
     t.cnn_available = true;
     t.cnn_model = "personal.onnx";
+    t.adapt_available = true;
     t.message = "Correction trained on 792 samples.";
     return t;
 }
@@ -806,8 +807,7 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     view.set_page(DashboardView::Page::Train);
     view.render(c, s, rates(), std::nullopt);
     auto found = train_actions(view);
-    for (const char *want : {"record_all", "record_missing", "copy_set:", "retrain_correction", "use_correction",
-                             "train_model", "use_model", "record:neutral", "forget:neutral", "record:jaw_open",
+    for (const char *want : {"record_all", "record_missing", "copy_set:", "adapt", "use_correction", "use_model", "record:neutral", "forget:neutral", "record:jaw_open",
                              "record:jaw_open,jaw_left,jaw_right,jaw_forward"}) {
         CAPTURE(want);
         CHECK(found.count(want));
@@ -816,6 +816,8 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     CHECK_FALSE(found.count("record:tongue_out"));   // The tongue steps are on a later page.
     CHECK_FALSE(found.count("stop"));
     CHECK_FALSE(found.count("cancel_model"));
+    CHECK_FALSE(found.count("use_adapted"));
+    CHECK_FALSE(found.count("cancel_adapt"));
 
     // Next is at the right end of the list, below it. Go through the pages and collect what they offer.
     const Point next{640, 674};
@@ -855,29 +857,39 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     CHECK(found.count("remove_correction"));
     CHECK_FALSE(found.count("use_correction"));
     CHECK(found.count("cancel_model"));
-    CHECK_FALSE(found.count("train_model"));
     CHECK_FALSE(found.count("use_model"));
 
-    // Without PyTorch, the model cannot train.
+    // Adapting: a switch when there is one, Cancel while it runs, nothing to press where it does not work.
     s.train.cnn_running = false;
-    s.train.cnn_available = false;
-    s.train.cnn_unavailable = "Python with torch was not found.";
+    s.train.adapt_ready = true;
     view.render(c, s, rates(), std::nullopt);
     found = train_actions(view);
-    CHECK_FALSE(found.count("train_model"));
-    CHECK_FALSE(found.count("install_pytorch"));
-    CHECK(found.count("retrain_correction"));
+    CHECK(found.count("use_adapted"));
+    CHECK(found.count("adapt"));
+    s.train.adapt_active = true;
+    view.render(c, s, rates(), std::nullopt);
+    found = train_actions(view);
+    CHECK(found.count("use_builtin_model"));
+    CHECK_FALSE(found.count("use_adapted"));
+    s.train.adapt_running = true;
+    s.train.adapt_progress = 0.5f;
+    s.train.adapt_text = "Learning your face";
+    view.render(c, s, rates(), std::nullopt);
+    found = train_actions(view);
+    CHECK(found.count("cancel_adapt"));
+    CHECK_FALSE(found.count("adapt"));
+    s.train.adapt_running = false;
+    s.train.adapt_available = false;
+    view.render(c, s, rates(), std::nullopt);
+    CHECK_FALSE(train_actions(view).count("adapt"));
 
-    // If it can be installed, there is a button for it, and one to cancel.
-    s.train.setup_available = true;
-    view.render(c, s, rates(), std::nullopt);
-    CHECK(train_actions(view).count("install_pytorch"));
-    s.train.setup_running = true;
-    s.train.setup_text = "Downloading Python (2/3)";
+    // Without older models, their card is not there.
+    s.train.correction_ready = s.train.correction_active = s.train.cnn_active = false;
+    s.train.cnn_model.clear();
     view.render(c, s, rates(), std::nullopt);
     found = train_actions(view);
-    CHECK(found.count("cancel_pytorch"));
-    CHECK_FALSE(found.count("install_pytorch"));
+    CHECK_FALSE(found.count("use_correction"));
+    CHECK_FALSE(found.count("use_model"));
 }
 
 TEST_CASE("while a step records, the Train page shows the prompt, a strength bar the camera, Skip and Stop") {

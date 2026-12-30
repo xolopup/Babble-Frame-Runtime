@@ -19,6 +19,12 @@ public:
     OnnxRunner();
     ~OnnxRunner() override;
 
+    // How many threads run the model, before load() (default 1: only the calling thread). The others run on `cpus`, or
+    // where the thread that calls load() may run if that is empty.
+    void set_threads(int threads, std::vector<int> cpus = {}) {
+        threads_ = threads;
+        cpus_ = std::move(cpus);
+    }
     bool load(const std::filesystem::path &model) override;
     std::span<const TensorSpec> inputs() const override { return inputs_; }
     std::span<const TensorSpec> outputs() const override { return outputs_; }
@@ -35,6 +41,8 @@ private:
     std::unique_ptr<Impl> impl_;
     std::vector<TensorSpec> inputs_, outputs_;
     std::string error_;
+    int threads_ = 1;
+    std::vector<int> cpus_;
 };
 
 }

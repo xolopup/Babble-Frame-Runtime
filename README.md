@@ -60,3 +60,6 @@ What each page does: [Tuning Suite](https://github.com/higepup/Babble-Frame-Runt
 ## License
 
 [GNU General Public License v3.0](LICENSE). Third-party code in `third_party/` keeps its own license.
+
+The face model files `runtime/resources/models/face_vit_240*` are a changed version of Project Babble's Baballonia model,
+under the Babble Software Distribution License 1.0 (non-commercial use only), see `face_vit_240.LICENSE.txt` next to them.

@@ -175,7 +175,7 @@ Color phase_color(const std::string &phase) {
 }
 
 // The quality is how well the current model follows a step, so a poor step needs training most.
-const char *quality_word(float q) { return q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Poor"; }
+const char *quality_word(float q) { return q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Unclear"; }
 Color quality_color(float q) { return q >= 0.7f ? kGreen : q >= 0.4f ? kAmber : kRed; }
 
 }
@@ -1571,8 +1571,13 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
         right = rec.x - 14;
         std::string detail = st.optional ? "Optional" : "Not recorded";
         if (st.recorded) {
-            const char *word = st.other_side ? "Wrong side" : quality_word(st.quality);
-            const Color qc = st.other_side ? kRed : quality_color(st.quality);
+            const char *word = st.checking     ? "Checking"
+                               : st.other_side ? "Wrong side"
+                               : !st.judged    ? "No score"
+                                               : quality_word(st.quality);
+            const Color qc = st.checking || (!st.judged && !st.other_side) ? kMuted
+                             : st.other_side                               ? kRed
+                                                                           : quality_color(st.quality);
             const float pill_w = std::max(70.0f, medium_.measure(word, 18) + 24);
             const Rect pill{right - pill_w, mid - 14, pill_w, 28};
             c.fill_rect(pill, qc.with_alpha(56), 14);
@@ -1609,89 +1614,73 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
     }
 }
 
-// Draws the two trainers: the fast correction of the current model, and the personal model, with the last message.
+// Draws "Adapt to My Face", the older kinds of model if there are any (the web page trains them), and the last message.
 void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, float w) {
     const float tx = x + 20, inner = w - 40;
-    char buf[96];
+    char buf[32];
+    // A switch at the right of a card with "Use" before it. Returns its left edge.
+    const auto use_switch = [&](float mid, bool on, const char *action) {
+        const Rect sw{x + w - 20 - 92, mid - 26, 92, 52};
+        const Rect hit{sw.x - 70, sw.y - 6, x + w - (sw.x - 70), sw.h + 12};
+        render_switch(c, sw, on, hovered(hit), kGreen);
+        regular_.draw(c, sw.x - 56, mid + regular_.cap_height(21) / 2, "Use", 21, kText);
+        train_hit(hit, action);
+        return hit.x;
+    };
+    const auto button = [&](const std::string &label, float y, bool primary, const char *action) {
+        train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, y, label, primary, true), action);
+    };
     {
-        const Rect card{x, 132, w, 256};
+        const Rect card{x, 132, w, 292};
         c.fill_rect(card, kCard, 6);
-        medium_.draw(c, tx, card.y + 42, "Correction", 26, kText);
-        draw_wrapped(c, regular_, tx, card.y + 74, inner, "Fits the current model to your face. Takes seconds.", 20,
-                     kMuted, 26, 2);
-        // The switch applies the trained correction or removes it.
-        std::string state = "Not trained yet";
-        if (t.correction_ready) {
-            snprintf(buf, sizeof(buf), "Error %.3f", double(t.correction_error));
-            state = buf;
-            const Rect sw{x + w - 20 - 92, card.y + 120, 92, 52};
-            const Rect hit{sw.x - 70, sw.y - 6, x + w - (sw.x - 70), sw.h + 12};
-            render_switch(c, sw, t.correction_active, hovered(hit), kGreen);
-            regular_.draw(c, sw.x - 56, sw.y + 26 + regular_.cap_height(21) / 2, "Use", 21, kText);
-            train_hit(hit, t.correction_active ? "remove_correction" : "use_correction");
-        }
-        c.fill_circle(tx + 7, card.y + 146, 7, t.correction_active ? kGreen : kGrey);
-        regular_.draw(c, tx + 24, card.y + 146 + regular_.cap_height(22) / 2, state, 22, kText);
-        const std::string label = t.correction_ready ? "Retrain Correction" : "Train Correction";
-        train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, card.y + 178, label, !t.correction_ready, true),
-                  "retrain_correction");
-    }
-    {
-        const Rect card{x, 404, w, 252};
-        c.fill_rect(card, kCard, 6);
-        medium_.draw(c, tx, card.y + 42, "Add-on Model", 26, kText);
-        draw_wrapped(c, regular_, tx, card.y + 74, inner, "Adds detail to the built-in model. Fastest with the headset off.", 20,
-                     kMuted, 26, 2);
-        const float by = card.y + 172;
-        if (t.setup_running || t.setup_available) {
-            const std::string text = t.setup_running || !t.setup_text.empty() ? t.setup_text : t.cnn_unavailable;
-            draw_wrapped(c, regular_, tx, card.y + 134, inner, text, 20, t.setup_running ? kText : kMuted, 26, 2);
-            const std::string label = t.setup_running ? "Cancel" : "Install PyTorch";
-            train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, by, label, false, true),
-                      t.setup_running ? "cancel_pytorch" : "install_pytorch");
-        } else if (!t.cnn_available) {
-            // The button is grey, and the reason replaces the progress.
-            draw_wrapped(c, regular_, tx, card.y + 134, inner,
-                         t.cnn_unavailable.empty() ? "Not available on this headset." : t.cnn_unavailable, 20, kGrey,
-                         26, 1);
-            const float bw = medium_.measure("Train Model", 24) + 48;
-            c.fill_rect({tx, by, bw, 64}, kOnCard, 4);
-            medium_.draw(c, tx + 24, by + (64 + medium_.cap_height(24)) / 2, "Train Model", 24, kGrey);
-        } else if (t.cnn_running) {
-            const float p = std::clamp(t.cnn_progress, 0.0f, 1.0f);
-            const Rect bar{tx, card.y + 118, inner, 14};
+        medium_.draw(c, tx, card.y + 42, "Adapt to My Face", 26, kText);
+        draw_wrapped(c, regular_, tx, card.y + 74, inner,
+                     "Teaches the face model your own expressions from these recordings. Takes a minute or two.", 20, kMuted,
+                     26, 3);
+        const float mid = card.y + 176, by = card.y + 212;
+        if (t.adapt_running) {
+            const float p = std::clamp(t.adapt_progress, 0.0f, 1.0f);
+            const Rect bar{tx, mid - 22, inner, 14};
             c.fill_rect(bar, kOnCard, 4);
             if (p > 0)
                 c.fill_rect({bar.x, bar.y, std::max(8.0f, bar.w * p), bar.h}, kAccent, 4);
             snprintf(buf, sizeof(buf), "%.0f%%", double(p) * 100);
             const float pw = regular_.measure(buf, 20);
-            regular_.draw(c, tx + inner - pw, card.y + 158, buf, 20, kMuted);
-            regular_.draw(c, tx, card.y + 158, fit(regular_, t.cnn_text.empty() ? "Training…" : t.cnn_text, 20,
-                                                   inner - pw - 16),
-                          20, kText);
-            train_hit(render_button(c, tx + medium_.measure("Cancel", 24) + 48, by, "Cancel", false, true),
-                      "cancel_model");
+            regular_.draw(c, tx + inner - pw, mid + 18, buf, 20, kMuted);
+            regular_.draw(c, tx, mid + 18, fit(regular_, t.adapt_text, 20, inner - pw - 16), 20, kText);
+            button("Cancel", by, false, "cancel_adapt");
+        } else if (!t.adapt_available) {
+            draw_wrapped(c, regular_, tx, mid, inner,
+                         t.adapt_unavailable.empty() ? "Not available on this headset." : t.adapt_unavailable, 20, kGrey, 26, 2);
         } else {
-            // The switch turns the add-on on or off, as for the correction.
-            const bool ready = !t.cnn_model.empty();
             float state_w = inner - 24;
-            if (ready || t.cnn_active) {
-                const Rect sw{x + w - 20 - 92, card.y + 112, 92, 52};
-                const Rect hit{sw.x - 70, sw.y - 6, x + w - (sw.x - 70), sw.h + 12};
-                render_switch(c, sw, t.cnn_active, hovered(hit), kGreen);
-                regular_.draw(c, sw.x - 56, sw.y + 26 + regular_.cap_height(21) / 2, "Use", 21, kText);
-                train_hit(hit, t.cnn_active ? "remove_addon" : "use_model");
-                state_w = hit.x - 8 - (tx + 24);
-            }
-            std::string state = !t.cnn_text.empty() ? t.cnn_text : ready ? "Ready" : "Not trained yet";
-            if (!state.empty())
-                state[0] = char(std::toupper(static_cast<unsigned char>(state[0])));
-            c.fill_circle(tx + 7, card.y + 138, 7, t.cnn_active ? kGreen : kGrey);
-            regular_.draw(c, tx + 24, card.y + 138 + regular_.cap_height(22) / 2, fit(regular_, state, 22, state_w), 22,
-                          kText);
-            const std::string label = ready ? "Retrain Model" : "Train Model";
-            train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, by, label, !ready && t.correction_ready, true),
-                      "train_model");
+            if (t.adapt_ready || t.adapt_active)
+                state_w = use_switch(mid, t.adapt_active, t.adapt_active ? "use_builtin_model" : "use_adapted") - 8 - (tx + 24);
+            c.fill_circle(tx + 7, mid, 7, t.adapt_active ? kGreen : kGrey);
+            regular_.draw(c, tx + 24, mid + regular_.cap_height(22) / 2,
+                          fit(regular_, t.adapt_active ? "In use" : t.adapt_ready ? "Off" : "Not done yet", 22, state_w), 22, kText);
+            const bool any = std::any_of(t.steps.begin(), t.steps.end(), [](const TrainStep &st) { return st.recorded; });
+            button(t.adapt_ready ? "Adapt Again" : "Adapt to My Face", by, any && !t.adapt_ready, "adapt");
+        }
+    }
+    const bool addon = !t.cnn_model.empty() || t.cnn_active, correction = t.correction_ready || t.correction_active;
+    if (addon || correction || t.cnn_running) {
+        const Rect card{x, 440, w, 216};
+        c.fill_rect(card, kCard, 6);
+        medium_.draw(c, tx, card.y + 40, "Older Models", 24, kText);
+        const auto row = [&](float mid, const std::string &name, bool on, const char *use, const char *off) {
+            const float right = use_switch(mid, on, on ? off : use) - 8;
+            c.fill_circle(tx + 7, mid, 7, on ? kGreen : kGrey);
+            regular_.draw(c, tx + 24, mid + regular_.cap_height(22) / 2, fit(regular_, name, 22, right - tx - 24), 22, kText);
+        };
+        if (correction)
+            row(card.y + 88, "Correction", t.correction_active, "use_correction", "remove_correction");
+        if (t.cnn_running) {
+            snprintf(buf, sizeof(buf), "Training %.0f%%", double(std::clamp(t.cnn_progress, 0.0f, 1.0f)) * 100);
+            regular_.draw(c, tx, card.y + 156 + regular_.cap_height(22) / 2, buf, 22, kText);
+            train_hit(render_small_button(c, x + w - 20, card.y + 134, "Cancel", false), "cancel_model");
+        } else if (addon) {
+            row(card.y + 156, "Add-on model", t.cnn_active, "use_model", "remove_addon");
         }
     }
     if (!t.message.empty())

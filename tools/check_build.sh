@@ -51,6 +51,9 @@ grep -q ' _ZN6babble' "$work/exports" || { echo "babble-runtime exports no names
 foreign="$(grep ' _Z' "$work/exports" | grep -cvE ' _ZNK?6babble' || true)"
 [[ $foreign == 0 ]] || { echo "babble-runtime exports $foreign C++ symbols that are not its own" >&2; exit 1; }
 start_runtime plain '{}' "ONNX Runtime .* loaded from $package"
+# The model that "Adapt to my face" builds on, with its own last layer in place of an adapted one.
+start_runtime adapted "{\"pipelines\": {\"face\": {\"model_source\": \"adapted\", \"adapted_head\": \"$package/resources/runtime/models/face_vit_240.head\"}}}" \
+  "adapted face model face_vit_240.head"
 
 export BABBLE_ONNXRUNTIME="$package/bin/linuxarm64/libonnxruntime.so.1"
 [[ -s "$BABBLE_ONNXRUNTIME" ]] || { echo "the package has no libonnxruntime.so.1" >&2; exit 1; }

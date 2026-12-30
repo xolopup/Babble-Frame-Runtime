@@ -334,11 +334,12 @@ int main(int argc, char **argv) {
             t.steps[i].samples = uint32_t(380 + 17 * i);
             t.steps[i].quality = qualities[i];
         }
+        t.steps[2].checking = true;
+        t.steps[3].judged = false;
+        t.adapt_available = true;
         t.correction_ready = true;
         t.correction_active = true;
-        t.correction_error = 0.043f;
-        t.cnn_available = true;
-        t.message = "Correction trained on 2812 samples from 7 steps.";
+        t.message = "Opened the recording set \"default\"";
         view.set_page(DashboardView::Page::Home);
         view.render(c, tr, choices, std::nullopt);
         save(c, "home_train");
@@ -346,17 +347,19 @@ int main(int argc, char **argv) {
         view.render(c, tr, choices, Point{600, 260});
         save(c, "train");
         view.click({640, 674});   // The next page of steps.
-        t.cnn_running = true;
-        t.cnn_progress = 0.35f;
-        t.cnn_text = "Epoch 7 of 20, loss 0.0124";
+        t.adapt_running = true;
+        t.adapt_progress = 0.35f;
+        t.adapt_text = "Looking at your recordings";
         view.render(c, tr, choices, std::nullopt);
         save(c, "train_page2_running");
-        t.cnn_running = false;
-        t.cnn_available = false;
-        t.cnn_unavailable = "Python with PyTorch was not found on this headset.";
+        t.adapt_running = false;
+        t.adapt_ready = t.adapt_active = true;
+        t.correction_active = false;
+        t.cnn_model = "a";
+        t.message = "Adapted to your face from 7 steps";
         view.click({440, 674});   // The previous page.
         view.render(c, tr, choices, std::nullopt);
-        save(c, "train_no_torch");
+        save(c, "train_adapted");
         // A plain gradient stands for the camera image.
         CameraPreview face;
         face.width = face.height = 240;

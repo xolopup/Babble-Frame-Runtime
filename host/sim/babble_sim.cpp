@@ -9,8 +9,10 @@
 #include "core/threading.h"
 #include "osc_router/osc_router.h"
 #include "model/face_shapes.h"
+#include "model/onnx_runner.h"
 #include "remap/remap.h"
 #include "train/eye_calib.h"
+#include "train/face_adapt.h"
 #include "train/trainer.h"
 #include "state/expression_state.h"
 #include "web/web_ui.h"
@@ -389,9 +391,19 @@ int main(int argc, char **argv) {
     tdeps.python = getenv("BABBLE_SIM_PYTHON") ? getenv("BABBLE_SIM_PYTHON") : "";
     tdeps.models_dir = std::filesystem::path(config_dir) / "models";
     tdeps.speak = false;
-    tdeps.base_model = [] { return std::string("builtin:simulated face"); };
     std::mutex addon_mutex;
-    std::string addon_file;   // The add-on model "in use".
+    std::string addon_file, adapted_file;   // The add-on and the adapted model "in use".
+    tdeps.base_model = [&] {
+        std::lock_guard lock(addon_mutex);
+        return adapted_file.empty() ? std::string("builtin:simulated face") : "adapted:" + adapted_file;
+    };
+    // The drawn face means nothing to the real face model, but copied recordings work.
+    const std::filesystem::path face_models = "runtime/resources/models";
+    tdeps.face_head = face_models / "face_vit_240.head";
+    if (OnnxRunner::available(&tdeps.no_models))
+        tdeps.face_features = [face_models](std::string *error) {
+            return train::load_face_features((face_models / "face_vit_240_int8.onnx").string(), 3, error);
+        };
     tdeps.addon_model = [&] {
         std::lock_guard lock(addon_mutex);
         return addon_file;
@@ -428,7 +440,7 @@ int main(int argc, char **argv) {
         eyecal.set_active(c ? c->id : std::string());
     };
     deps.eyecal_status = [&eyecal] { return train::to_json(eyecal.status()); };
-    deps.train_action = [&trainer, &stage, &eyecal, &set_eye, &addon_mutex, &addon_file](const std::string &a) -> std::string {
+    deps.train_action = [&trainer, &stage, &eyecal, &set_eye, &addon_mutex, &addon_file, &adapted_file](const std::string &a) -> std::string {
         std::string err;
         if (a.rfind("eye_", 0) == 0) {
             const size_t colon = a.find(':');
@@ -519,7 +531,23 @@ int main(int argc, char **argv) {
             ok = use_corr(trainer.latest_model("correction"));
         else if (verb == "use_model" && !arg.empty() && trainer.model(arg) && trainer.model(arg)->kind == "correction")
             ok = use_corr(arg);
-        else if (verb == "use_model") {   // Only an add-on; the simulator has no face pipeline that would run it.
+        else if (verb == "adapt")
+            ok = trainer.adapt(&err);
+        else if (verb == "cancel_adapt")
+            trainer.cancel_adapt();
+        else if (verb == "use_builtin_model") {
+            std::lock_guard lock(addon_mutex);
+            adapted_file.clear();
+        } else if (verb == "use_adapted" || (verb == "use_model" && trainer.model(arg) && trainer.model(arg)->kind == "adapted")) {
+            const auto name = trainer.install_model(verb == "use_adapted" ? trainer.latest_model("adapted") : arg, &err);
+            ok = name.has_value();
+            if (ok) {
+                set_corr(std::nullopt);
+                std::lock_guard lock(addon_mutex);
+                adapted_file = *name;
+                addon_file.clear();
+            }
+        } else if (verb == "use_model") {   // Only an add-on; the simulator has no face pipeline that would run it.
             const std::string id = arg.empty() ? trainer.latest_model("addon") : arg;
             const auto name = trainer.install_model(id, &err);
             ok = name.has_value();
@@ -649,8 +677,11 @@ int main(int argc, char **argv) {
             trainer.offer_frames("face", sf);
             frame_rate.tick();
         }
-        if (tick % 9 == 0)
+        if (tick % 9 == 0) {
             trainer.tick(mono_ns());
+            if (const std::string id = trainer.take_adapted(); !id.empty())
+                deps.train_action("use_model:" + id);
+        }
     }
     LOG.info("stopping after %.1f s", double(mono_ns() - t0) / 1e9);
     ui.stop();

@@ -183,9 +183,18 @@ bool OnnxRunner::load(const std::filesystem::path &model) {
     im->api = o.api;
     const OrtApi &a = *o.api;
     const auto fail = [&](OrtStatus *st, const char *what) { return im->failed(st, &error_, what); };
+    // "1,2;1,2": the processors of each extra thread, counted from 1.
+    std::string affinity;
+    for (int t = 1; t < threads_ && !cpus_.empty(); t++) {
+        affinity += t > 1 ? ";" : "";
+        for (size_t i = 0; i < cpus_.size(); i++)
+            affinity += (i ? "," : "") + std::to_string(cpus_[i] + 1);
+    }
     if (fail(a.CreateSessionOptions(&im->opts), "CreateSessionOptions") ||
-        // One thread, and no busy-waiting: each pipeline has its own pinned thread, as with ExecuTorch.
-        fail(a.SetIntraOpNumThreads(im->opts, 1), "SetIntraOpNumThreads") ||
+        // No busy-waiting: each pipeline has its own pinned thread, as with ExecuTorch.
+        fail(a.SetIntraOpNumThreads(im->opts, std::max(1, threads_)), "SetIntraOpNumThreads") ||
+        (!affinity.empty() &&
+         fail(a.AddSessionConfigEntry(im->opts, "session.intra_op_thread_affinities", affinity.c_str()), "affinities")) ||
         fail(a.SetInterOpNumThreads(im->opts, 1), "SetInterOpNumThreads") ||
         fail(a.AddSessionConfigEntry(im->opts, "session.intra_op.allow_spinning", "0"), "allow_spinning") ||
         fail(a.AddSessionConfigEntry(im->opts, "session.inter_op.allow_spinning", "0"), "allow_spinning") ||

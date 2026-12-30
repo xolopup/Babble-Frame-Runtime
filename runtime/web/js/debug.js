@@ -40,7 +40,7 @@
             if (!(r.files || []).length) sel.append(B.el('option', { value: '' }, 'no models in the folder'));
         }
         if (!document.activeElement || !document.activeElement.name || document.activeElement.name !== 'model-src') {
-            B.$('model-builtin').checked = face.model_source !== 'custom';
+            B.$('model-builtin').checked = face.model_source !== 'custom' && face.model_source !== 'adapted';
             B.$('model-custom').checked = face.model_source === 'custom';
         }
         const rows = [

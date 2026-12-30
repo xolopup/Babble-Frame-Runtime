@@ -289,6 +289,7 @@ td.skip { color: var(--warn); }
 .train-models tr.active td:first-child { font-weight: 600; }
 #ts-pick { min-width: 220px; }
 .train-step .q { font-variant-numeric: tabular-nums; font-size: 12px; padding: 1px 6px; border-radius: 8px; }
+.q.none { color: var(--muted); }
 .q.good { background: color-mix(in srgb, var(--good) 25%, transparent); }
 .q.ok { background: color-mix(in srgb, var(--warn) 25%, transparent); }
 .q.poor { background: color-mix(in srgb, var(--bad) 25%, transparent); }

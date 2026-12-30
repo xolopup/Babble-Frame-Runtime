@@ -147,6 +147,8 @@ struct StepStatus {
     std::string base_model{};  // The face model that ran while it was recorded ("" if not known).
     bool optional = false;     // See Step::optional.
     bool other_side = false;   // The take went left instead of right, or the other way round: it has to be redone.
+    bool checking = false;     // The quality is not known yet: the worker looks at the take in a moment.
+    bool judged = true;        // False: no model knows this expression, so there is no quality.
 };
 struct SetInfo {
     std::string name;
@@ -157,15 +159,15 @@ struct SetInfo {
 };
 struct ModelInfo {
     std::string id, name;
-    std::string kind;          // "correction", "addon" or "personal"
+    std::string kind;          // "adapted", "correction", "addon" or "personal"
     std::string set;           // The recording set it was trained from.
     double created = 0;
     std::vector<std::string> steps;
     uint64_t frames = 0;
     std::string base_model{};  // Correction: "builtin" (the face model it corrects).
-    float error_before = 0, error_after = 0;   // Correction: mean absolute error on its recording.
+    float error_before = 0, error_after = 0;   // Correction and adapted model: mean absolute error on its recording.
     float val_loss = 0;        // Add-on and personal model.
-    std::vector<std::string> shapes{};   // Add-on: the shapes it gives.
+    std::vector<std::string> shapes{};   // Add-on and adapted model: the shapes it gives.
     bool active = false;       // In use now.
 };
 struct Status {
@@ -191,6 +193,14 @@ struct Status {
     std::string active_correction;   // The library id of the applied correction, "" if none or not from the library.
     std::string active_personal;     // The library id of the personal model that runs, "" if none.
     std::string active_addon;        // The library id of the add-on model that runs, "" if none.
+    // "Adapt to my face", which trains in this process.
+    bool adapt_available = false;
+    std::string adapt_unavailable;   // Why not.
+    bool adapt_running = false;
+    float adapt_progress = 0;        // 0..1
+    std::string adapt_text;
+    std::string adapted_model;       // The newest adapted model of this set (library id), if any.
+    std::string active_adapted;      // The library id of the adapted model that runs, "" if none.
     bool cnn_available = false;      // Python with torch was found.
     std::string cnn_unavailable;     // Why not.
     bool setup_available = false;    // PyTorch is missing, and install_pytorch() can install it.
@@ -204,6 +214,8 @@ struct Status {
 };
 const char *to_string(Status::Phase p);
 nlohmann::json to_json(const Status &s);
+
+class IFaceFeatures;   // train/face_adapt.h
 
 struct TrainerDeps {
     const ExpressionState *raw = nullptr;   // The raw values (the base model's outputs before remapping).
@@ -223,6 +235,11 @@ struct TrainerDeps {
     // it is worn. Empty = every CPU. `worn` is called on the main loop; unset = never worn.
     std::vector<int> cpus{}, cpus_worn{};
     std::function<bool()> worn{};
+    // The face model for "Adapt to my face" and for the quality of the takes, made on the worker thread when it is needed
+    // (load_face_features()), and its own last layer. Unset = neither: the quality is that of the model that runs.
+    std::function<std::unique_ptr<IFaceFeatures>(std::string *error)> face_features{};
+    std::filesystem::path face_head{};
+    std::vector<int> cpus_adapt{};           // The CPUs of the worker thread; it has the lowest priority.
 };
 
 // The recorder and the trainers. Frames come in on the pipeline threads (offer_frames); the main loop calls tick()
@@ -271,6 +288,10 @@ public:
         nlohmann::json correction;
     };
     std::optional<Trained> train_correction(std::string *error = nullptr);
+    // Trains an adapted model (train/face_adapt.h) on a worker thread, which takes a minute or two the first time.
+    bool adapt(std::string *error = nullptr);
+    void cancel_adapt();
+    std::string take_adapted();   // Once after it finished: the id of the new model.
     bool train_cnn(int epochs = 0, std::string *error = nullptr);
     void cancel_cnn();
     // Installs PyTorch into <data dir>/pytorch in the background (install_pytorch.sh next to the trainer script; about
@@ -284,6 +305,7 @@ public:
     // A library correction as remap::FaceCorrection JSON (enabled, "model" = id).
     std::optional<nlohmann::json> load_correction(const std::string &id, std::string *error = nullptr) const;
     // A library add-on or personal model copied into models_dir as <kind>-<id>.onnx (+ .json); returns that file name.
+    // For an adapted model it is adapted-<id>.head.
     std::optional<std::string> install_model(const std::string &id, std::string *error = nullptr);
     bool rename_model(const std::string &id, const std::string &name, std::string *error = nullptr);
     bool delete_model(const std::string &id, std::string *error = nullptr);   // Not while it trains.

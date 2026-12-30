@@ -228,19 +228,32 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
     <h2>Personal face training <span class="spacer"></span>
       <span class="muted">set <b id="tr-session"></b></span>
     </h2>
-    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Skip a step you cannot do. Steps marked optional are left out of Record all: a correction does not need them, and an add-on model learns finer shapes from them (one-sided expressions, split lips, tight lips, clenched teeth and more). Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
+    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Skip a step you cannot do. Steps marked optional are left out of Record all; they teach finer shapes (one-sided expressions, split lips, tight lips, clenched teeth and more). Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
     <div class="row" style="margin-bottom:8px">
       <button id="tr-all" class="primary">Record all</button>
       <button id="tr-missing">Record missing</button>
-      <button id="tr-poor" title="Record again every step with poor quality">Redo poor steps</button>
+      <button id="tr-poor" title="Record again every step that no model sees clearly, or that went to the wrong side">Redo unclear steps</button>
       <span class="spacer"></span>
       <span id="tr-count" class="muted"></span>
     </div>
     <div id="tr-steps" class="train-steps"></div>
   </div>
+  <div class="panel">
+    <h2>Adapt to my face <span class="badge" id="ta-badge"></span></h2>
+    <p class="muted" style="margin:0 0 8px">Teaches the newer face model your own expressions, tongue shapes and left/right differences from the open set. Runs on the headset in a minute or two (the first time), needs no download, and is used as soon as it is ready. Record more or redo steps, then adapt again.</p>
+    <div class="row">
+      <button id="ta-train" class="primary">Adapt to my face</button>
+      <button id="ta-cancel" hidden>Cancel</button>
+      <button id="ta-use">Use</button>
+    </div>
+    <div class="train-bar small" id="ta-barbox" style="margin-top:8px" hidden><i id="ta-bar"></i></div>
+    <p class="mono muted" id="ta-text" style="margin:8px 0 0"></p>
+  </div>
+  <details class="panel" id="tr-older">
+    <summary>Older ways: correction and add-on model (for the built-in face model)</summary>
   <div class="grid2">
     <div class="panel">
-      <h2>1. Correction <span class="badge" id="tc-badge"></span></h2>
+      <h2>Correction <span class="badge" id="tc-badge"></span></h2>
       <p class="muted" style="margin:0 0 8px">Fast (seconds): learns how your face differs from what the built-in face model sees, and corrects its outputs. Works with the built-in model only (using one switches back to it). Each run is saved as a new correction in the library.</p>
       <div class="row">
         <button id="tc-train" class="primary">Train and use</button>
@@ -250,7 +263,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
       <p class="mono muted" id="tc-text" style="margin:8px 0 0"></p>
     </div>
     <div class="panel">
-      <h2>2. Add-on model <span class="badge" id="tm-badge"></span></h2>
+      <h2>Add-on model <span class="badge" id="tm-badge"></span></h2>
       <p class="muted" style="margin:0 0 8px">Takes 10 to 20 minutes with the headset off, and much longer while you wear it: trains a small second model on the open set with PyTorch on the headset. It runs beside the built-in model and only takes over the shapes it follows better, plus shapes the built-in model does not have. It works together with a correction. Each run is saved as a new model in the library, and replaces the add-on in use if that one came from the same set.</p>
       <div class="row">
         <button id="tm-train" class="primary">Train model</button>
@@ -263,11 +276,12 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
       <p class="mono muted" id="tm-text" style="margin:6px 0 0"></p>
     </div>
   </div>
+  </details>
   <div class="panel">
     <h2>Model library <span class="spacer"></span>
       <label class="check"><input type="checkbox" id="tl-thisset"> only from the open set</label>
     </h2>
-    <p class="muted" style="margin:0 0 8px">Every trained correction and add-on model is kept here. Use one to switch to it; trained models are never overwritten.</p>
+    <p class="muted" style="margin:0 0 8px">Every adapted model, correction and add-on model is kept here. Use one to switch to it; trained models are never overwritten.</p>
     <div class="tablewrap"><table class="train-models">
       <thead><tr><th>Name</th><th>Kind</th><th>From set</th><th>Trained</th><th>Result</th><th></th></tr></thead>
       <tbody id="tl-rows"></tbody>

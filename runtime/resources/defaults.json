@@ -215,6 +215,9 @@
       "model_source": "builtin",
       "custom_model": "",
       "addon_model": "",
+      "adapted_model": "face_vit_240_int8.onnx",
+      "adapted_head": "",
+      "adapted_cpus": [3],
       "custom": {},
       "roi": [],
       "gain": 1.0,
@@ -344,6 +347,7 @@
     "python": "~/edge-inference/.venv/bin/python",
     "cpus": [2, 3, 4, 5, 6],
     "cpus_worn": [0, 1],
+    "cpus_adapt": [4, 5, 6],
     "speak": true
   },
   "web": {

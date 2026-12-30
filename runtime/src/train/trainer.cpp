@@ -7,9 +7,12 @@
 #include "model/image_ops.h"
 #include "platform/process.h"
 #include "state/expression_state.h"
+#include "train/face_adapt.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -29,6 +32,7 @@ namespace {
 
 constexpr char kMagic1[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '1'};   // Older takes, see trainer.h.
 constexpr char kMagic[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '2'};
+constexpr int kScoreVersion = 1;   // Raise it when score_take() changes, so that every take is looked at again.
 constexpr double kDotLagS = 0.3;   // How long the face is behind the dot or the wave.
 static_assert(face::kShapes.size() == kShapeCount && kShapeCount + face::kExtraShapes.size() == kLabelCount);
 constexpr uint64_t kFramesTimeoutNs = 1'000'000'000ull;
@@ -357,7 +361,8 @@ json to_json(const Status &s) {
     for (const auto &st : s.steps)
         steps.push_back({{"id", st.id}, {"label", st.label}, {"group", st.group}, {"recorded", st.recorded},
                          {"samples", st.samples}, {"quality", st.quality}, {"recorded_at", st.recorded_at},
-                         {"base_model", st.base_model}, {"optional", st.optional}, {"other_side", st.other_side}});
+                         {"base_model", st.base_model}, {"optional", st.optional}, {"other_side", st.other_side},
+                         {"checking", st.checking}, {"judged", st.judged}});
     json sets = json::array();
     for (const auto &si : s.sets)
         sets.push_back({{"name", si.name}, {"default", si.is_default}, {"steps", si.steps}, {"samples", si.samples},
@@ -365,12 +370,13 @@ json to_json(const Status &s) {
     json models = json::array();
     for (const auto &m : s.models) {
         json j = {{"id", m.id},           {"name", m.name},     {"kind", m.kind},     {"set", m.set},
-                  {"created", m.created}, {"steps", m.steps},   {"frames", m.frames}, {"active", m.active},
-};
-        if (m.kind == "correction") {
-            j["base_model"] = m.base_model;
+                  {"created", m.created}, {"steps", m.steps},   {"frames", m.frames}, {"active", m.active}};
+        if (m.kind == "correction" || m.kind == "adapted") {
             j["error_before"] = m.error_before;
             j["error_after"] = m.error_after;
+        }
+        if (m.kind == "correction") {
+            j["base_model"] = m.base_model;
         } else {
             j["val_loss"] = m.val_loss;
             j["shapes"] = m.shapes;
@@ -399,6 +405,13 @@ json to_json(const Status &s) {
             {"active_correction", s.active_correction},
             {"active_personal", s.active_personal},
             {"active_addon", s.active_addon},
+            {"adapt_available", s.adapt_available},
+            {"adapt_unavailable", s.adapt_unavailable},
+            {"adapt_running", s.adapt_running},
+            {"adapt_progress", s.adapt_progress},
+            {"adapt_text", s.adapt_text},
+            {"adapted_model", s.adapted_model},
+            {"active_adapted", s.active_adapted},
             {"cnn_available", s.cnn_available},
             {"cnn_unavailable", s.cnn_unavailable},
             {"setup_available", s.setup_available},
@@ -636,6 +649,9 @@ struct Trainer::Impl {
                 st.other_side = j.value("other_side", false);
                 st.recorded_at = j.value("recorded_at", 0.0);
                 st.base_model = j.value("base_model", "");
+                st.judged = j.value("judged", true);
+                st.checking = worker_works() && j.value("scored", 0) < kScoreVersion &&
+                              !unreadable.count({(set_dir / s.id).string(), st.recorded_at});
             }
             steps[s.id] = st;
         }
@@ -677,7 +693,197 @@ struct Trainer::Impl {
         refresh_steps();
         refresh_sets();
         remember_set();
+        wake.notify_all();
         return true;
+    }
+
+    // ---- The worker: the quality of the takes, and "Adapt to my face" ----
+
+    std::thread worker;
+    std::condition_variable_any wake;
+    std::atomic<bool> stopping{false}, adapt_cancel{false};
+    bool adapt_running = false;
+    float adapt_progress = 0;
+    std::string adapt_text, adapt_set, adapted_new;
+    std::string model_failed;   // Why the face model cannot run; the worker does nothing then.
+    std::set<std::pair<std::string, double>> unreadable;   // Takes that the worker cannot read: path without "step_", time.
+
+    bool worker_works() const { return worker.joinable() && model_failed.empty(); }
+    std::string next_unscored() const {
+        for (const auto &s : routine->steps)
+            if (const auto it = steps.find(s.id); it != steps.end() && it->second.checking)
+                return s.id;
+        return "";
+    }
+
+    void work() {
+        std::unique_ptr<IFaceFeatures> model;
+        std::optional<face::FaceHead> head;
+        std::unique_lock lock(mu);
+        while (!stopping) {
+            const std::string id = next_unscored();
+            if (model_failed.empty() && !adapt_running && id.empty()) {
+                model.reset();   // It needs about 50 MB.
+                wake.wait(lock);
+                continue;
+            }
+            if (!model_failed.empty()) {
+                wake.wait(lock);
+                continue;
+            }
+            if (!model) {
+                lock.unlock();
+                std::string err;
+                if (!head)
+                    head = face::FaceHead::load(deps.face_head, &err);
+                if (head)
+                    model = deps.face_features(&err);
+                if (model && model->size() != head->features) {
+                    err = "the last layer does not fit the face model";
+                    model.reset();
+                }
+                lock.lock();
+                if (!model) {
+                    model_failed = err.empty() ? "the face model does not load" : err;
+                    LOG.error("training: %s", model_failed.c_str());
+                    if (std::exchange(adapt_running, false))
+                        message = "Adapt to my face: " + model_failed;
+                    refresh_steps();
+                }
+                continue;
+            }
+            if (adapt_running)
+                run_adapt(lock, *model, *head);
+            else
+                run_score(lock, *model, *head, id);
+        }
+    }
+
+    // Looks at one take of the open set. `lock` is open while the model runs.
+    void run_score(std::unique_lock<std::mutex> &lock, IFaceFeatures &model, const face::FaceHead &head, const std::string &id) {
+        const fs::path dir = set_dir;
+        const StepStatus before = steps[id];
+        const Step s = *std::find_if(routine->steps.begin(), routine->steps.end(), [&](const Step &x) { return x.id == id; });
+        lock.unlock();
+        TakeData take;
+        const bool ok = read_take(dir / ("step_" + id + ".bin"), model, [&] { return !stopping && !adapt_waiting(); }, &take);
+        const TakeScore sc = ok ? score_take(s, take, head, is_builtin(before.base_model)) : TakeScore{};
+        lock.lock();
+        if (!ok) {
+            // It can have been replaced or moved meanwhile; then the next round finds the new one.
+            if (!stopping && !adapt_running && dir == set_dir && steps[id].recorded_at == before.recorded_at) {
+                LOG.warn("training: cannot check the take %s", id.c_str());
+                unreadable.insert({(dir / id).string(), before.recorded_at});
+                refresh_steps();
+            }
+            return;
+        }
+        const fs::path meta = dir / ("step_" + id + ".json");
+        json j = read_json(meta);
+        if (!j.is_object() || j.value("recorded_at", 0.0) != before.recorded_at) {
+            refresh_steps();
+            return;
+        }
+        j["scored"] = kScoreVersion;
+        j["quality"] = sc.quality;
+        j["judged"] = sc.judged;
+        j["other_side"] = sc.other_side;
+        if (!write_text(meta, j.dump(2)))
+            unreadable.insert({(dir / id).string(), before.recorded_at});
+        LOG.info("training: checked %s: %s%s", id.c_str(),
+                 sc.judged ? ("quality " + std::to_string(int(std::lround(sc.quality * 100))) + "%").c_str() : "no model knows it",
+                 sc.other_side ? ", on the other side" : "");
+        if (sc.other_side && !before.other_side)
+            message = s.label + wrong_side_text;
+        refresh_steps();
+    }
+    static constexpr const char *wrong_side_text = " was done to the other side; redo it (L in the picture is your own left)";
+    std::atomic<bool> adapt_asked{false};
+    bool adapt_waiting() const { return adapt_asked; }   // The check of a take makes room for it.
+
+    void run_adapt(std::unique_lock<std::mutex> &lock, IFaceFeatures &model, const face::FaceHead &head) {
+        adapt_asked = false;
+        const fs::path dir = set_dir;
+        const std::string from = set;
+        std::vector<Step> todo;
+        for (const auto &s : routine->steps)
+            if (const auto it = steps.find(s.id); it != steps.end() && it->second.recorded)
+                todo.push_back(s);
+        std::map<std::string, StepStatus> info = steps;
+        lock.unlock();
+        const auto go_on = [&] { return !stopping && !adapt_cancel; };
+        const auto report = [&](float p, std::string text) {
+            std::lock_guard l(mu);
+            adapt_progress = p;
+            adapt_text = std::move(text);
+        };
+        AdaptData data;
+        data.features = model.size();
+        data.shapes = label_names();
+        std::vector<std::string> used, wrong;
+        std::string err;
+        for (size_t i = 0; i < todo.size() && go_on(); i++) {
+            report(0.6f * float(i) / float(todo.size()), "Looking at your recordings");
+            TakeData take;
+            if (!read_take(dir / ("step_" + todo[i].id + ".bin"), model, go_on, &take)) {
+                LOG.warn("training: the take %s is left out", todo[i].id.c_str());
+                continue;
+            }
+            // A take to the wrong side would teach the wrong thing.
+            if (score_take(todo[i], take, head, is_builtin(info[todo[i].id].base_model)).other_side) {
+                wrong.push_back(todo[i].label);
+                continue;
+            }
+            data.x.insert(data.x.end(), take.x.begin(), take.x.end());
+            data.y.insert(data.y.end(), take.y.begin(), take.y.end());
+            used.push_back(todo[i].id);
+        }
+        std::optional<face::FaceHead> result;
+        if (go_on()) {
+            report(0.6f, "Learning your face");
+            result = adapt_head(head, data, [&](float p) {
+                report(0.6f + 0.4f * p, "Learning your face");
+                return go_on();
+            });
+            if (!result)
+                err = "record at least one expression step first";
+        }
+        const float before = result ? head_error(head, data) : 0, after = result ? head_error(*result, data) : 0;
+        lock.lock();
+        adapt_running = false;
+        adapt_text.clear();
+        if (!go_on()) {
+            message = "Adapting to your face was cancelled";
+            return;
+        }
+        if (result) {
+            ModelInfo m{new_model_id("f"), unique_model_name(default_model_name(from, "adapted")), "adapted", from,
+                        double(time(nullptr)), used, data.size()};
+            m.error_before = before;
+            m.error_after = after;
+            m.shapes = result->outputs;
+            std::error_code ec;
+            fs::create_directories(library_dir() / m.id, ec);
+            if (ec || !result->save(library_dir() / m.id / "adapted.head") || !save_model(m)) {
+                fs::remove_all(library_dir() / m.id, ec);
+                err = "cannot save the model to " + library_dir().string();
+            } else {
+                refresh_library();
+                adapted_new = m.id;
+                message = "Adapted to your face from " + std::to_string(used.size()) + (used.size() == 1 ? " step" : " steps");
+                if (!wrong.empty()) {
+                    message += "; left out, as they went to the other side: ";
+                    for (size_t i = 0; i < wrong.size(); i++)
+                        message += (i ? ", " : "") + wrong[i];
+                }
+                LOG.info("training: adapted model %s from set %s, %zu frames, mean error %.3f -> %.3f", m.id.c_str(),
+                         from.c_str(), data.size(), before, after);
+            }
+        }
+        if (!err.empty()) {
+            message = "Adapt to my face: " + err;
+            LOG.error("training: %s", message.c_str());
+        }
     }
 
     // ---- The model library ----
@@ -722,10 +928,12 @@ struct Trainer::Impl {
     static json model_to_json(const ModelInfo &m) {
         json j = {{"id", m.id}, {"name", m.name}, {"kind", m.kind}, {"set", m.set},
                   {"created", m.created}, {"steps", m.steps}, {"frames", m.frames}};
-        if (m.kind == "correction") {
-            j["base_model"] = m.base_model;
+        if (m.kind == "correction" || m.kind == "adapted") {
             j["error_before"] = m.error_before;
             j["error_after"] = m.error_after;
+        }
+        if (m.kind == "correction") {
+            j["base_model"] = m.base_model;
         } else {
             j["val_loss"] = m.val_loss;
             j["shapes"] = m.shapes;
@@ -754,6 +962,7 @@ struct Trainer::Impl {
             ModelInfo m = model_from_json(j);
             m.id = it->path().filename().string();   // The folder is the truth.
             if (m.kind == "correction" ? fs::exists(it->path() / "correction.json")
+                : m.kind == "adapted"  ? fs::exists(it->path() / "adapted.head")
                                        : (m.kind == "personal" || m.kind == "addon") && fs::exists(it->path() / "personal.onnx"))
                 models_cache.push_back(std::move(m));
         }
@@ -769,10 +978,10 @@ struct Trainer::Impl {
         return nullptr;
     }
 
-    // The library id in the name of an installed model file: <prefix><id>.onnx.
+    // The library id in the name of an installed model file: <prefix><id>.onnx or .head.
     std::string installed_id(const std::string &file, const std::string &prefix) const {
         if (file.rfind(prefix, 0) != 0 || file.size() < prefix.size() + 5 ||
-            file.compare(file.size() - 5, 5, ".onnx") != 0)
+            (!file.ends_with(".onnx") && !file.ends_with(".head")))
             return "";
         const std::string id = file.substr(prefix.size(), file.size() - prefix.size() - 5);
         return find_model(id) ? id : "";
@@ -961,14 +1170,16 @@ struct Trainer::Impl {
                                {"base", std::any_of(base_index.begin(), base_index.end(), [](int i) { return i >= 0; })},
                                {"base_model", take_base},
                                {"quality", take_quality()},
-                               {"other_side", is_builtin(take_base) && other_side()}};
+                               // The worker finds this out, if there is one.
+                               {"other_side", !worker_works() && is_builtin(take_base) && other_side()}};
             write_text(set_dir / ("step_" + step->id + ".json"), meta.dump(2));
             LOG.info("training: recorded %s in set %s (%u frames, quality %.2f%s)", step->id.c_str(), set.c_str(), samples,
                      take_quality(), meta["other_side"] ? ", on the other side" : "");
             if (meta["other_side"])
-                message = step->label + " was done to the other side; redo it (L in the picture is your own left)";
+                message = step->label + wrong_side_text;
         }
         refresh_steps();
+        wake.notify_all();
         next_take(now);
     }
 
@@ -1072,11 +1283,21 @@ Trainer::Trainer(TrainerDeps deps) : impl_(std::make_unique<Impl>()), routine_(d
     impl_->refresh_sets();
     if (impl_->deps.speak)
         impl_->write_sounds();
+    if (impl_->deps.face_features)
+        impl_->worker = start_thread({"adapt", impl_->deps.cpus_adapt, 19}, [im = impl_.get()] { im->work(); });
 }
 
 Trainer::~Trainer() { stop(); }
 
 void Trainer::stop() {
+    if (impl_->worker.joinable()) {
+        {
+            std::lock_guard lock(impl_->mu);
+            impl_->stopping = true;
+        }
+        impl_->wake.notify_all();
+        impl_->worker.join();
+    }
     std::lock_guard lock(impl_->mu);
     impl_->abort_take();
     impl_->queue.clear();
@@ -1214,7 +1435,7 @@ bool Trainer::rename_set(const std::string &new_name, std::string *error) {
         fail_with(error, "a set named " + new_name + " exists");
         return false;
     }
-    if (im.cnn && im.cnn_set == im.set) {
+    if ((im.cnn && im.cnn_set == im.set) || (im.adapt_running && im.adapt_set == im.set)) {
         fail_with(error, "a model is training from this set");
         return false;
     }
@@ -1256,7 +1477,7 @@ bool Trainer::delete_set(const std::string &name, std::string *error) {
         fail_with(error, "stop the recording first");
         return false;
     }
-    if (im.cnn && im.cnn_set == name) {
+    if ((im.cnn && im.cnn_set == name) || (im.adapt_running && im.adapt_set == name)) {
         fail_with(error, "a model is training from this set");
         return false;
     }
@@ -1288,7 +1509,7 @@ bool Trainer::record(const std::vector<std::string> &step_ids, std::string *erro
         fail_with(error, "no recording set");
         return false;
     }
-    if (im.step || (im.cnn && im.cnn->running())) {
+    if (im.step || im.adapt_running || (im.cnn && im.cnn->running())) {
         fail_with(error, im.step ? "already recording" : "a model is training");
         return false;
     }
@@ -1363,6 +1584,7 @@ bool Trainer::forget(const std::string &step_id) {
     std::error_code ec;
     const bool removed = fs::remove(im.set_dir / ("step_" + step_id + ".bin"), ec);
     fs::remove(im.set_dir / ("step_" + step_id + ".json"), ec);
+    fs::remove(im.set_dir / ("step_" + step_id + ".feat"), ec);
     im.refresh_steps();
     im.refresh_sets();
     return removed;
@@ -1562,9 +1784,19 @@ Status Trainer::status() const {
     s.active_correction = im.correction_on && im.find_model(im.correction_model) ? im.correction_model : "";
     s.active_personal = im.installed_id(im.base_now, "custom:personal-");
     s.active_addon = im.installed_id(im.addon_now, "addon-");
+    s.active_adapted = im.installed_id(im.base_now, "adapted:adapted-");
+    s.adapted_model = im.latest("adapted");
+    s.adapt_running = im.adapt_running;
+    s.adapt_progress = im.adapt_progress;
+    s.adapt_text = im.adapt_text;
+    s.adapt_unavailable = !im.deps.no_models.empty() ? "This does not work in this build: " + im.deps.no_models
+                          : !im.worker.joinable()    ? "The face model is missing"
+                                                     : im.model_failed;
+    s.adapt_available = s.adapt_unavailable.empty();
     s.models = im.models_cache;
     for (auto &m : s.models) {
-        m.active = m.id == (m.kind == "correction" ? s.active_correction : m.kind == "addon" ? s.active_addon
+        m.active = m.id == (m.kind == "correction" ? s.active_correction : m.kind == "adapted" ? s.active_adapted
+                                                                       : m.kind == "addon"   ? s.active_addon
                                                                                         : s.active_personal);
     }
     const std::string corr = im.latest("correction");
@@ -1838,6 +2070,46 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
     return Trained{m.id, corr};
 }
 
+bool Trainer::adapt(std::string *error) {
+    const Status st = status();
+    std::lock_guard lock(impl_->mu);
+    Impl &im = *impl_;
+    const auto fail = [&](const std::string &m) {
+        if (error)
+            *error = m;
+        im.message = "Adapt to my face: " + m;
+        return false;
+    };
+    if (!st.adapt_available)
+        return fail(st.adapt_unavailable);
+    if (im.adapt_running)
+        return fail("already running");
+    if (im.step)
+        return fail("stop the recording first");
+    if (std::none_of(im.steps.begin(), im.steps.end(), [](const auto &s) { return s.second.recorded; }))
+        return fail("record some steps first");
+    im.adapt_running = true;
+    im.adapt_asked = true;
+    im.adapt_cancel = false;
+    im.adapt_progress = 0;
+    im.adapt_text = "Starting";
+    im.adapt_set = im.set;
+    im.message = "Adapting to your face from the recordings in " + im.set;
+    im.wake.notify_all();
+    return true;
+}
+
+void Trainer::cancel_adapt() {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->adapt_running)
+        impl_->adapt_cancel = true;
+}
+
+std::string Trainer::take_adapted() {
+    std::lock_guard lock(impl_->mu);
+    return std::exchange(impl_->adapted_new, {});
+}
+
 bool Trainer::train_cnn(int epochs, std::string *error) {
     const Status st = status();
     std::lock_guard lock(impl_->mu);
@@ -1996,6 +2268,17 @@ std::optional<std::string> Trainer::install_model(const std::string &id, std::st
     std::lock_guard lock(impl_->mu);
     Impl &im = *impl_;
     const ModelInfo *m = im.find_model(id);
+    if (m && m->kind == "adapted") {
+        const std::string name = "adapted-" + id + ".head";
+        std::error_code ec;
+        fs::create_directories(im.deps.models_dir, ec);
+        fs::copy_file(im.library_dir() / id / "adapted.head", im.deps.models_dir / name, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            fail_with(error, "cannot copy the model: " + ec.message());
+            return std::nullopt;
+        }
+        return name;
+    }
     const fs::path src = im.library_dir() / id / "personal.onnx", desc = im.library_dir() / id / "personal.json";
     if (!m || (m->kind != "personal" && m->kind != "addon") || !fs::exists(src) || !fs::exists(desc)) {
         fail_with(error, "no such model " + id + " in the library");
@@ -2048,7 +2331,10 @@ bool Trainer::delete_model(const std::string &id, std::string *error) {
     }
     const std::string name = m->name;
     // The installed copy of an add-on or personal model goes too, unless it runs now.
-    if (m->kind != "correction" && im.installed_id(im.base_now, "custom:personal-") != id &&
+    if (m->kind == "adapted") {   // The pipeline keeps it in memory, and the owner turns it off before.
+        std::error_code ec;
+        fs::remove(im.deps.models_dir / ("adapted-" + id + ".head"), ec);
+    } else if (m->kind != "correction" && im.installed_id(im.base_now, "custom:personal-") != id &&
         im.installed_id(im.addon_now, "addon-") != id) {
         std::error_code ec;
         fs::remove(im.deps.models_dir / (m->kind + "-" + id + ".onnx"), ec);

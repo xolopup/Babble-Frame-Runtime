@@ -23,8 +23,8 @@
         B.$('tp-camera').onerror = () => { if (cameraOn) { camera(false); setTimeout(() => { if (st && st.phase !== 'idle') camera(true); }, 2000); } };
         B.$('tr-missing').onclick = () => act('record_missing', 'Recording the missing steps');
         B.$('tr-poor').onclick = () => {
-            const ids = (st ? st.steps : []).filter((s) => s.recorded && (s.other_side || s.quality < 0.4)).map((s) => s.id);
-            if (!ids.length) { B.toast('No poor steps'); return; }
+            const ids = (st ? st.steps : []).filter((s) => s.recorded && !s.checking && (s.other_side || (s.judged && s.quality < 0.4))).map((s) => s.id);
+            if (!ids.length) { B.toast('No unclear steps'); return; }
             act('record:' + ids.join(','), `Recording ${ids.length} steps again`);
         };
         // Recording sets. An empty name lets the runtime pick a dated one.
@@ -46,6 +46,9 @@
         };
         B.$('tl-thisset').onchange = () => { libKey = ''; render(); };
         B.$('tp-stop').onclick = () => act('stop', 'Stopped; earlier takes are kept');
+        B.$('ta-train').onclick = () => act('adapt', 'Adapting to your face on the headset');
+        B.$('ta-cancel').onclick = () => act('cancel_adapt');
+        B.$('ta-use').onclick = () => (st.active_adapted ? act('use_builtin_model', 'Back to the built-in model') : act('use_adapted', 'Using the adapted model'));
         B.$('tc-train').onclick = () => act('train_and_use_correction');
         B.$('tc-train-only').onclick = () => act('train_correction');
         B.$('tc-remove').onclick = () => act('remove_correction', 'Correction off');
@@ -138,7 +141,7 @@
         } else {
             lastSpoken = '';
         }
-        for (const id of ['tr-all', 'tr-missing', 'tr-poor', 'tc-train', 'tc-train-only', 'tm-train']) B.$(id).disabled = recording || st.cnn_running;
+        for (const id of ['tr-all', 'tr-missing', 'tr-poor', 'tc-train', 'tc-train-only', 'tm-train']) B.$(id).disabled = recording || st.cnn_running || st.adapt_running;
         for (const id of ['ts-pick', 'ts-new', 'ts-copy']) B.$(id).disabled = recording;
         B.$('ts-rename').disabled = recording || st.set === 'default';
         B.$('ts-delete').disabled = recording || st.set === 'default';
@@ -172,12 +175,17 @@
                 B.el('button', { class: 'small', disabled: recording, title: all ? 'Record every step of this group' : 'Record every step of this group again (optional steps only if they have a take)',
                     onclick: () => act('record:' + steps.filter((s) => all || !s.optional || s.recorded).map((s) => s.id).join(','), `Recording ${name}`) }, steps.some((s) => s.recorded) ? 'Redo group' : 'Record group')));
             for (const s of steps) {
-                const q = s.quality, qc = s.other_side ? 'poor' : q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
+                const q = s.quality, none = s.checking || (!s.judged && !s.other_side);
+                const qc = none ? 'none' : s.other_side ? 'poor' : q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
+                const word = s.checking ? 'checking' : s.other_side ? 'wrong side' : !s.judged ? 'no score' : Math.round(q * 100) + '%';
+                const why = s.checking ? 'Looking at this take' : s.other_side ? 'This take went to the other side. Redo it: L in the picture is your own left' :
+                    !s.judged ? 'No model knows this expression yet, so nobody can tell. The take is still used' :
+                    q < 0.4 ? 'No model sees this expression clearly in the take. Redo it once; if it stays low, keep it: adapting learns from it' : 'How clearly the face models see this expression in the take';
                 const info = st.routine && st.routine.steps ? st.routine.steps.find((x) => x.id === s.id) : null;
                 g.append(B.el('div', { class: 'train-step', title: info ? info.instruction : s.label },
                     B.el('span', { class: s.recorded ? 'ok' : 'muted' }, s.recorded ? '✓' : '·'),
                     B.el('span', {}, s.label, s.recorded ? B.el('span', { class: 'muted' }, ` ${s.samples} frames`) : s.optional ? B.el('span', { class: 'muted' }, ' optional') : ''),
-                    s.recorded ? B.el('span', { class: 'q ' + qc, title: s.other_side ? 'This take went to the other side. Redo it: L in the picture is your own left' : 'How well the current model already follows this take (low = the model misses it: worth training, or the take went wrong)' }, s.other_side ? 'wrong side' : Math.round(q * 100) + '%') : B.el('span'),
+                    s.recorded ? B.el('span', { class: 'q ' + qc, title: why }, word) : B.el('span'),
                     B.el('button', { class: 'small', disabled: recording, onclick: () => act('record:' + s.id) }, s.recorded ? 'Redo' : 'Record'),
                     B.el('button', { class: 'small danger', disabled: recording || !s.recorded, title: 'Delete this take', onclick: () => act('forget:' + s.id) }, '×')));
             }
@@ -186,6 +194,17 @@
     }
 
     function renderTrainers(recording) {
+        const adapted = st.models.find((m) => m.id === st.active_adapted), ab = B.$('ta-badge');
+        ab.textContent = st.adapt_running ? 'working' : adapted ? 'in use' : !st.adapt_available ? 'unavailable' : st.adapted_model ? 'off' : 'not done yet';
+        ab.className = 'badge ' + (st.adapt_running ? 'warn' : adapted ? 'ok' : '');
+        B.$('ta-train').textContent = st.adapted_model ? 'Adapt again' : 'Adapt to my face';
+        B.$('ta-train').disabled = recording || st.adapt_running || !st.adapt_available || !st.steps.some((s) => s.recorded);
+        B.$('ta-cancel').hidden = !st.adapt_running;
+        B.$('ta-use').textContent = adapted ? 'Turn off' : 'Use';
+        B.$('ta-use').disabled = recording || st.adapt_running || (!adapted && !st.adapted_model);
+        B.$('ta-barbox').hidden = !st.adapt_running;
+        B.$('ta-bar').style.width = (st.adapt_progress * 100).toFixed(0) + '%';
+        B.$('ta-text').textContent = st.adapt_running ? st.adapt_text : !st.adapt_available ? st.adapt_unavailable : adapted ? `in use: ${adapted.name}` : '';
         const active = st.models.find((m) => m.id === st.active_correction);
         const cb = B.$('tc-badge');
         cb.textContent = st.correction_active ? 'on' : st.correction_ready ? 'trained, off' : 'not trained';
@@ -215,7 +234,7 @@
         const [kind, ...rest] = base.split(':');
         const file = rest.join(':');
         if (kind === 'builtin') return 'built-in';
-        const m = /^personal-(.+)\.onnx$/.exec(file);
+        const m = /^(?:personal|adapted)-(.+)\.(?:onnx|head)$/.exec(file);
         const lib = m && st ? st.models.find((x) => x.id === m[1]) : null;
         return lib ? lib.name : file || base;
     }
@@ -246,23 +265,23 @@
         B.$('tl-empty').hidden = models.length > 0;
         for (const m of models) {
             const isCorr = m.kind === 'correction';
-            const result = isCorr ? `error ${B.fmt(m.error_before)} → ${B.fmt(m.error_after)}` : m.kind === 'addon' ? B.el('span', { title: (m.shapes || []).join(', ') }, `${(m.shapes || []).length} shapes`) : m.val_loss ? `val loss ${B.fmt(m.val_loss, 4)}` : '';
-            const isFull = m.kind === 'personal';
+            const isFull = m.kind === 'personal' || m.kind === 'adapted';
+            const result = isCorr || m.kind === 'adapted' ? `error ${B.fmt(m.error_before)} → ${B.fmt(m.error_after)}` : m.kind === 'addon' ? B.el('span', { title: (m.shapes || []).join(', ') }, `${(m.shapes || []).length} shapes`) : m.val_loss ? `val loss ${B.fmt(m.val_loss, 4)}` : '';
             const notes = [];
             if (m.active) notes.push(B.el('span', { class: 'badge ok' }, 'in use'));
             const sets = st.sets.map((s) => s.name);
             rows.append(B.el('tr', { class: m.active ? 'active' : '' },
                 B.el('td', { title: m.id }, m.name, ' ', ...notes),
-                B.el('td', {}, isCorr ? 'correction' : isFull ? 'full model' : 'add-on'),
+                B.el('td', {}, isCorr ? 'correction' : m.kind === 'adapted' ? 'adapted' : isFull ? 'full model' : 'add-on'),
                 B.el('td', {}, sets.includes(m.set) ? m.set : B.el('span', { class: 'muted', title: 'This set was deleted' }, m.set + ' (deleted)'),
                     B.el('div', { class: 'muted' }, `${m.steps.length} steps${m.frames ? ', ' + m.frames + ' frames' : ''}`)),
                 B.el('td', {}, when(m.created)),
                 B.el('td', { class: 'mono' }, result),
                 B.el('td', {},
-                    B.el('button', { class: 'small primary', disabled: recording || m.active || (!isCorr && st.cnn_running),
+                    B.el('button', { class: 'small primary', disabled: recording || m.active || (!isCorr && m.kind !== 'adapted' && st.cnn_running),
                         onclick: () => {
-                            const personalNow = st.base_model.startsWith('custom:');
-                            if (!isFull && personalNow && !confirm('This works with the built-in face model, so it switches back to it from your full model. Continue?')) return;
+                            const personalNow = /^(custom|adapted):/.test(st.base_model);
+                            if (!isFull && personalNow && !confirm('This works with the built-in face model, so it switches back to it from the model in use now. Continue?')) return;
                             if (isFull && (st.correction_active || st.active_addon) && !confirm('Corrections and add-ons work with the built-in face model only, so they are turned off. Continue?')) return;
                             act('use_model:' + m.id, `Using ${m.name}`);
                         } }, 'Use'),

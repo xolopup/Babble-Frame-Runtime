@@ -162,6 +162,8 @@ struct TrainStep {
     float quality = 0;   // 0..1
     bool optional = false;   // An extra step, which "Record All" and "Record Missing" leave out.
     bool other_side = false; // Done to the wrong side.
+    bool checking = false;   // The quality comes in a moment.
+    bool judged = true;      // False: no model knows this expression.
     bool operator==(const TrainStep &) const = default;
 };
 struct TrainView {
@@ -177,6 +179,10 @@ struct TrainView {
     bool frames_ok = true;
     std::vector<TrainStep> steps;
     std::string set;               // The open recording set.
+    // "Adapt to my face".
+    bool adapt_available = false, adapt_running = false, adapt_ready = false, adapt_active = false;
+    std::string adapt_unavailable, adapt_text;
+    float adapt_progress = 0;
     bool correction_ready = false, correction_active = false;
     float correction_error = 0;
     bool cnn_available = false, cnn_running = false, cnn_active = false;   // The add-on model.

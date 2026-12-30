@@ -39,7 +39,7 @@
 //   GET  /api/train                personal face training status (steps, recording phase, training progress, routine)
 //   POST /api/train                {"action": "record_all" | "record:<id>,<id>" | "forget:<id>" | "stop" | "train_correction" |
 //                                  "train_and_use_correction" | "retrain_correction" | "use_correction" | "remove_correction" | "train_model" |
-//                                  "cancel_model" | "use_model[:<model id>]" | "use_builtin_model" |
+//                                  "cancel_model" | "adapt" (train and use) | "cancel_adapt" | "use_adapted" | "use_model[:<model id>]" | "use_builtin_model" |
 //                                  "open_set:<name>" | "new_set:<name>" | "copy_set:<name>" | "rename_set:<name>" |
 //                                  "delete_set:<name>" | "rename_model:<id>:<name>" | "delete_model:<id>"}
 //                                 (an empty set name picks a dated one)
