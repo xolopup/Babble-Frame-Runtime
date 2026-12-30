@@ -235,6 +235,24 @@ function pointsEditor(get, set) {
     return { el: wrap, draw };
 }
 
+// Keeps one row element per list entry and reuses the rows when values change. Rebuilding them would remove a control
+// while it is being clicked: leaving a text box commits it, and that happens before the click reaches a dropdown.
+// make(i) returns {el, load(entry, list)}.
+function rowList(body, make) {
+    const rows = [];
+    return (list) => {
+        while (rows.length > list.length) rows.pop().el.remove();
+        while (rows.length < list.length) {
+            const r = make(rows.length);
+            rows.push(r);
+            body.append(r.el);
+        }
+        rows.forEach((r, i) => r.load(list[i], list));
+    };
+}
+
+const setValue = (inp, x) => { if (inp.value !== String(x)) inp.value = x; };
+
 // A list editor for remap combine steps: each step is value = op(value so far, scale x signal), applied in order.
 function combineEditor(f, get, set) {
     const ops = f.options || ['max', 'min', 'average', 'add', 'subtract', 'multiply'];
@@ -256,35 +274,46 @@ function combineEditor(f, get, set) {
         }
         return list.length ? '= ' + s : 'No steps: the source is used as it is.';
     };
+    const loadRows = rowList(body, (i) => {
+        const upd = (k, val) => { const l = clone(get()); l[i] = Object.assign({}, l[i], { [k]: val }); set(l); };
+        const move = (d) => {
+            const l = clone(get()), j = i + d;
+            if (j < 0 || j >= l.length) return;
+            [l[i], l[j]] = [l[j], l[i]];
+            set(l);
+        };
+        const sel = B.el('select', { title: 'Operation' }, ops.map((o, k) => B.el('option', { value: o }, labels[k] || o)));
+        sel.addEventListener('change', () => upd('op', sel.value));
+        const src = B.el('input', { placeholder: 'signal', spellcheck: false, style: { minWidth: '130px' }, title: 'The signal of this step' });
+        src.addEventListener('change', () => upd('source', src.value.trim()));
+        B.signalPicker(src, (n) => upd('source', n));
+        const scale = B.el('input', { type: 'number', step: 0.05, title: 'Scale: multiplies the signal first', style: { width: '70px' } });
+        scale.addEventListener('change', () => upd('scale', +scale.value));
+        const weight = B.el('input', { type: 'number', step: 0.05, min: 0, max: 1, title: 'Average weight of this signal (0.5 = plain average)', style: { width: '70px' } });
+        weight.addEventListener('change', () => upd('weight', B.clamp(+weight.value, 0, 1)));
+        const wrap = B.el('span', { class: 'muted' }, 'w ', weight);
+        const up = B.el('button', { class: 'small', title: 'Move up', onclick: () => move(-1) }, '↑');
+        const down = B.el('button', { class: 'small', title: 'Move down', onclick: () => move(1) }, '↓');
+        const row = B.el('div', { class: 'row nowrap', style: { marginBottom: '4px' } },
+            B.el('span', { class: 'muted mono', style: { width: '18px' } }, String(i + 1)), sel, B.el('span', { class: 'muted' }, '×'), scale, src, wrap,
+            B.el('span', { class: 'spacer' }), up, down,
+            B.el('button', { class: 'small danger', title: 'Remove this step', onclick: () => { const l = clone(get()); l.splice(i, 1); set(l); } }, '×'));
+        return {
+            el: row,
+            load(st, list) {
+                setValue(sel, st.op);
+                setValue(src, st.source || '');
+                setValue(scale, st.scale ?? 1);
+                setValue(weight, st.weight ?? 0.5);
+                wrap.style.display = st.op === 'average' ? '' : 'none';
+                up.disabled = i === 0;
+                down.disabled = i === list.length - 1;
+            },
+        };
+    });
     const load = () => {
         const list = get();
-        body.textContent = '';
-        list.forEach((st, i) => {
-            const upd = (k, val) => { const l = clone(get()); l[i] = Object.assign({}, l[i], { [k]: val }); set(l); };
-            const move = (d) => {
-                const l = clone(get()), j = i + d;
-                if (j < 0 || j >= l.length) return;
-                [l[i], l[j]] = [l[j], l[i]];
-                set(l);
-            };
-            const sel = B.el('select', { title: 'Operation' });
-            ops.forEach((o, k) => sel.append(B.el('option', { value: o, selected: st.op === o }, labels[k] || o)));
-            sel.addEventListener('change', () => upd('op', sel.value));
-            const src = B.el('input', { value: st.source || '', placeholder: 'signal', spellcheck: false, style: { minWidth: '130px' }, title: 'The signal of this step' });
-            src.addEventListener('change', () => upd('source', src.value.trim()));
-            B.signalPicker(src, (n) => upd('source', n));
-            const scale = B.el('input', { type: 'number', step: 0.05, value: st.scale ?? 1, title: 'Scale: multiplies the signal first', style: { width: '70px' } });
-            scale.addEventListener('change', () => upd('scale', +scale.value));
-            const weight = B.el('input', { type: 'number', step: 0.05, min: 0, max: 1, value: st.weight ?? 0.5, title: 'Average weight of this signal (0.5 = plain average)', style: { width: '70px' } });
-            weight.addEventListener('change', () => upd('weight', B.clamp(+weight.value, 0, 1)));
-            const wrap = B.el('span', { class: 'muted', style: { display: st.op === 'average' ? '' : 'none' } }, 'w ', weight);
-            body.append(B.el('div', { class: 'row nowrap', style: { marginBottom: '4px' } },
-                B.el('span', { class: 'muted mono', style: { width: '18px' } }, String(i + 1)), sel, B.el('span', { class: 'muted' }, '×'), scale, src, wrap,
-                B.el('span', { class: 'spacer' }),
-                B.el('button', { class: 'small', title: 'Move up', disabled: i === 0, onclick: () => move(-1) }, '↑'),
-                B.el('button', { class: 'small', title: 'Move down', disabled: i === list.length - 1, onclick: () => move(1) }, '↓'),
-                B.el('button', { class: 'small danger', title: 'Remove this step', onclick: () => { const l = clone(get()); l.splice(i, 1); set(l); } }, '×')));
-        });
+        loadRows(list);
         addBtn.disabled = list.length >= max;
         summary.textContent = describe(list);
     };
@@ -301,31 +330,41 @@ function mappingsEditor(get, set) {
         B.el('div', { class: 'row', style: { marginTop: '4px' } },
             B.el('button', { class: 'small', onclick: () => set(get().concat([{ address: '/avatar/parameters/', expr: '', scale: 1, offset: 0, type: 'float' }])) }, 'Add mapping'),
             B.el('span', { class: 'muted' }, 'Expressions: signal, number, avg/max/min/sum(a, b...), sub, mul, inv, neg, abs, clamp, pos, negpart')));
+    const none = B.el('tbody', {}, B.el('tr', {}, B.el('td', { colspan: 6, class: 'muted' }, 'No mappings.')));
+    body.after(none);
+    const loadRows = rowList(body, (i) => {
+        const upd = (k, val) => { const l = clone(get()); l[i] = Object.assign({}, l[i], { [k]: val }); set(l); };
+        const txt = (k, w) => {
+            const inp = B.el('input', { spellcheck: false, style: { minWidth: w } });
+            inp.addEventListener('change', () => upd(k, inp.value));
+            return inp;
+        };
+        const num = (k) => {
+            const inp = B.el('input', { type: 'number', step: 0.1 });
+            inp.addEventListener('change', () => upd(k, +inp.value));
+            return inp;
+        };
+        const address = txt('address', '220px'), expr = txt('expr', '120px'), scale = num('scale'), offset = num('offset');
+        B.signalPicker(expr, (n) => upd('expr', n));
+        const sel = B.el('select', {}, ['float', 'bool', 'int'].map((t) => B.el('option', { value: t }, t)));
+        sel.addEventListener('change', () => upd('type', sel.value));
+        const del = B.el('button', { class: 'small danger', title: 'Delete', onclick: () => { const l = clone(get()); l.splice(i, 1); set(l); } }, '×');
+        return {
+            el: B.el('tr', {}, [address, expr, scale, offset, sel, del].map((c) => B.el('td', {}, c))),
+            load(m) {
+                setValue(address, m.address ?? '');
+                setValue(expr, m.expr ?? '');
+                setValue(scale, m.scale ?? 1);
+                setValue(offset, m.offset ?? 0);
+                setValue(sel, m.type || 'float');
+            },
+        };
+    });
     const load = () => {
-        body.textContent = '';
-        get().forEach((m, i) => {
-            const upd = (k, val) => { const l = clone(get()); l[i] = Object.assign({}, l[i], { [k]: val }); set(l); };
-            const txt = (k, w) => {
-                const inp = B.el('input', { value: m[k] ?? '', spellcheck: false, style: { minWidth: w } });
-                inp.addEventListener('change', () => upd(k, inp.value));
-                return B.el('td', {}, inp);
-            };
-            const num = (k) => {
-                const inp = B.el('input', { type: 'number', step: 0.1, value: m[k] ?? (k === 'scale' ? 1 : 0) });
-                inp.addEventListener('change', () => upd(k, +inp.value));
-                return B.el('td', {}, inp);
-            };
-            const sel = B.el('select', {}, ['float', 'bool', 'int'].map((t) => B.el('option', { selected: m.type === t }, t)));
-            sel.addEventListener('change', () => upd('type', sel.value));
-            const exprTd = txt('expr', '120px');
-            B.signalPicker(exprTd.firstChild, (n) => upd('expr', n));
-            body.append(B.el('tr', {}, txt('address', '220px'), exprTd, num('scale'), num('offset'), B.el('td', {}, sel),
-                B.el('td', {}, B.el('button', { class: 'small danger', title: 'Delete', onclick: () => { const l = clone(get()); l.splice(i, 1); set(l); } }, '×'))));
-        });
-        if (!get().length) body.append(B.el('tr', {}, B.el('td', { colspan: 6, class: 'muted' }, 'No mappings.')));
+        loadRows(get());
+        none.classList.toggle('hidden', get().length > 0);
     };
     return { el, load };
 }
 
-// The mapping editors call set() and expect the form to rebuild the rows.
 B.formUtil = { clone, same, pretty };

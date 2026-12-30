@@ -356,11 +356,12 @@ B.miniBar = (name) => {
 B.signalPicker = (input, onPick, extra) => {
     let pop = null;
     const close = () => { if (pop) { pop.remove(); pop = null; } };
-    const open = () => {
+    // A chosen signal does not hide the others; typing filters.
+    const open = (filter) => {
         close();
-        const q = input.value.toLowerCase();
+        const q = filter || !B.S.names.includes(input.value) ? input.value.toLowerCase() : '';
         const names = (extra ? extra() : []).concat(B.S.names).filter((n, i, a) => a.indexOf(n) === i)
-            .filter((n) => n.toLowerCase().includes(q)).slice(0, 80);
+            .filter((n) => n.toLowerCase().includes(q)).slice(0, 200);
         if (!names.length) return;
         pop = B.el('div', { class: 'popup' });
         for (const n of names)
@@ -369,8 +370,9 @@ B.signalPicker = (input, onPick, extra) => {
         Object.assign(pop.style, { left: r.left + window.scrollX + 'px', top: r.bottom + window.scrollY + 2 + 'px' });
         document.body.append(pop);
     };
-    input.addEventListener('focus', open);
-    input.addEventListener('input', open);
+    input.addEventListener('focus', () => open(false));
+    input.addEventListener('click', () => { if (!pop) open(false); });   // It already has the focus after a pick.
+    input.addEventListener('input', () => open(true));
     input.addEventListener('blur', () => setTimeout(close, 100));
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { close(); onPick(input.value.trim()); }
