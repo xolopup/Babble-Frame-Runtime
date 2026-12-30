@@ -455,12 +455,35 @@ struct Trainer::Impl {
 
     fs::path pytorch_dir() const { return deps.data_dir / "pytorch"; }
     fs::path setup_script() const { return deps.script.parent_path() / "install_pytorch.sh"; }
-    // The Python with torch: the configured one, else the one from install_pytorch(); "" if neither exists.
+    // The Python with torch: the one from install_pytorch(), else the configured one; "" if neither has it.
     std::string python() const {
-        if (!deps.python.empty() && fs::exists(deps.python))
-            return deps.python;
         const fs::path p = pytorch_dir() / "venv/bin/python";
-        return fs::exists(pytorch_dir() / "ok") && fs::exists(p) ? p.string() : std::string();
+        if (fs::exists(pytorch_dir() / "ok") && fs::exists(p))
+            return p.string();
+        return configured_python_works ? deps.python : std::string();
+    }
+    // The configured Python can exist without a usable torch: a venv on the Python of the OS loses its packages when an
+    // OS update brings a new Python version. This only looks for torch, because an import takes seconds.
+    bool configured_python_works = false;
+    void check_configured_python() {
+        if (deps.python.empty() || !fs::exists(deps.python))
+            return;
+        std::string out, err;
+        configured_python_works =
+            Process::run({deps.python, "-c",
+                          "import importlib.util, sys; sys.exit(importlib.util.find_spec('torch') is None)"},
+                         &out, &err, 5000) == 0;
+        if (!configured_python_works)
+            LOG.warn("training: %s has no PyTorch; not using it", deps.python.c_str());
+    }
+    // The last line that the CNN trainer wrote to stderr, which names the error of a crash.
+    std::string last_trainer_error() const {
+        std::ifstream f(library_dir() / cnn_id / "train.log");
+        std::string line, last;
+        while (std::getline(f, line))
+            if (line.find_first_not_of(" \t\r") != std::string::npos)
+                last = line;
+        return last.substr(0, 200);
     }
 
     fs::path training_dir() const { return deps.data_dir / "training"; }
@@ -986,6 +1009,7 @@ Trainer::Trainer(TrainerDeps deps) : impl_(std::make_unique<Impl>()), routine_(d
     impl_->deps = std::move(deps);
     impl_->routine = &routine_;
     std::lock_guard lock(impl_->mu);
+    impl_->check_configured_python();
     impl_->migrate();
     impl_->refresh_library();
     impl_->refresh_sets();
@@ -1418,9 +1442,12 @@ void Trainer::tick(uint64_t now) {
                     im.message = "Add-on model trained and saved to the library; turn it on to use it";
                     LOG.info("training: add-on model %s trained (%s)", im.cnn_id.c_str(), im.cnn_text.c_str());
                 } else if (im.message.find("failed") == std::string::npos) {
-                    im.message = "Model training stopped" +
-                                 (code ? " (exit " + std::to_string(*code) + ")" : std::string(" (signal)"));
+                    const std::string why = im.last_trainer_error();
+                    im.message = "Model training failed: " +
+                                 (!why.empty() ? why : code ? "exit " + std::to_string(*code) : std::string("signal"));
                 }
+                if (!ok)
+                    LOG.error("training: %s", im.message.c_str());
                 im.end_cnn(ok);
             }
         }

@@ -443,6 +443,46 @@ TEST_CASE("training: PyTorch installs from the Train page when it is missing") {
     fs::remove_all(data);
 }
 
+TEST_CASE("training: a configured Python without PyTorch does not hide the installer") {
+    const fs::path data = temp_data("oldpython");
+    const std::string name = fast_session(data);
+    std::ofstream(data / "train_face.py") << "";
+    std::ofstream(data / "install_pytorch.sh") << "";
+    FakeFace face;
+    train::TrainerDeps deps;
+    deps.raw = &face.raw;
+    deps.data_dir = data;
+    deps.script = data / "train_face.py";
+    deps.python = (data / "python").string();
+    deps.speak = false;
+    const auto write_python = [&](const std::string &body) {
+        std::ofstream(deps.python) << "#!/bin/sh\n" << body;
+        fs::permissions(deps.python, fs::perms::owner_all);
+    };
+    write_python("exit 1\n");   // find_spec() finds no torch.
+    {
+        train::Trainer t(deps);
+        CHECK_FALSE(t.status().cnn_available);
+        CHECK(t.status().setup_available);
+    }
+    // With torch it is used. When the trainer crashes, the message has the last line of its error output.
+    write_python("[ \"$1\" = -c ] && exit 0\necho 'Traceback' >&2\necho 'ImportError: broken torch' >&2\nexit 1\n");
+    train::Trainer t(deps);
+    CHECK(t.status().cnn_available);
+    CHECK_FALSE(t.status().setup_available);
+    REQUIRE(t.open_set(name));
+    REQUIRE(t.record({"smile"}));
+    REQUIRE(face.run_until_idle(t, 0.5));
+    std::string err;
+    REQUIRE_MESSAGE(t.train_cnn(0, &err), err);
+    for (int i = 0; i < 1000 && t.status().cnn_running; i++) {
+        t.tick(mono_ns());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(t.status().message == "Model training failed: ImportError: broken torch");
+    fs::remove_all(data);
+}
+
 TEST_CASE("training: skip goes on with the next step and keeps the earlier take") {
     const fs::path data = temp_data("skip");
     const std::string name = fast_session(data);
