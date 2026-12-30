@@ -141,7 +141,9 @@ struct StepStatus {
     std::string id, label, group;
     bool recorded = false;
     uint32_t samples = 0;
-    float quality = 0;         // 0..1: how well the current model already follows this step (low = needs training).
+    // 0..1: how well the current model already follows this step (low = needs training). -1 for the steps with a dot: the
+    // built-in model is too weak at tongue directions to say anything about the take.
+    float quality = 0;
     double recorded_at = 0;    // Unix seconds, 0 if not recorded.
     std::string base_model{};  // The face model that ran while it was recorded ("" if not known).
     bool optional = false;     // See Step::optional.
@@ -217,6 +219,10 @@ struct TrainerDeps {
     std::function<std::string()> base_model;
     // The file name of the add-on model that runs now, "" if none.
     std::function<std::string()> addon_model{};
+    // The CPUs for the CNN training: the fast ones while the headset is off, and the ones that VR does not need while
+    // it is worn. Empty = every CPU. `worn` is called on the main loop; unset = never worn.
+    std::vector<int> cpus{}, cpus_worn{};
+    std::function<bool()> worn{};
 };
 
 // The recorder and the trainers. Frames come in on the pipeline threads (offer_frames); the main loop calls tick()

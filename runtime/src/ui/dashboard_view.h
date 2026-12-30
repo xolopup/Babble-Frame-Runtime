@@ -159,7 +159,7 @@ struct TrainStep {
     std::string id, label, group;
     bool recorded = false;
     uint32_t samples = 0;
-    float quality = 0;   // 0..1
+    float quality = 0;   // 0..1, or -1 = not judged
     bool optional = false;   // An extra step, which "Record All" and "Record Missing" leave out.
     bool operator==(const TrainStep &) const = default;
 };

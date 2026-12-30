@@ -200,8 +200,18 @@ def balanced_error(pred, y):
 
 
 def choose_shapes(sess, cols, pred, labels, base, train_idx, val_idx):
-    """The positions in `cols` where the new model beats the built-in one on the held-out samples."""
+    """The positions in `cols` where the new model beats the built-in one on the held-out samples. The left and right
+    side of a shape are judged together: one side from each model would move unevenly."""
     import torch
+    shapes = sess["shapes"]
+
+    def side_free(name):
+        for side in ("Left", "Right"):
+            if name.endswith(side):
+                return name[:-len(side)]
+        return name
+
+    errors_of = {}   # position in cols -> (new error, built-in error), None = not known
     tr, va = torch.tensor(train_idx), torch.tensor(val_idx)
     keep = []
     for k, i in enumerate(cols):
@@ -222,14 +232,20 @@ def choose_shapes(sess, cols, pred, labels, base, train_idx, val_idx):
                 fit = (bv - bt.mean()) * gain + yt.mean()
                 errors = [balanced_error(v[okv].clamp(0, 1), y[okv]) for v in (bv, fit)]
                 old = min((e for e in errors if e is not None), default=None)
-        if new is None:
+        errors_of[k] = (new, old)
+    for k, i in enumerate(cols):
+        both = [errors_of[j] for j, c in enumerate(cols) if side_free(shapes[c]) == side_free(shapes[i])]
+        news, olds = [n for n, _ in both], [o for _, o in both]
+        if None in news:
             good = False
-        elif old is not None:
-            good = new < 0.8 * old   # A clear gain: the new model saw this very recording, the built-in one did not.
+        elif None not in olds:
+            good = sum(news) < 0.8 * sum(olds)   # A clear gain: only the new model saw this very recording.
         else:
-            good = new < 0.2
-        log("%-22s error %s, built-in %s: %s" % (sess["shapes"][i], "-" if new is None else "%.3f" % new,
-                                                 "-" if old is None else "%.3f" % old, "keep" if good else "drop"))
+            good = sum(news) < 0.2 * len(news)
+        new, old = errors_of[k]
+        log("%-22s error %s, built-in %s: %s%s" % (shapes[i], "-" if new is None else "%.3f" % new,
+                                                   "-" if old is None else "%.3f" % old, "keep" if good else "drop",
+                                                   " (judged with its other side)" if len(both) > 1 else ""))
         if good:
             keep.append(k)
     return keep

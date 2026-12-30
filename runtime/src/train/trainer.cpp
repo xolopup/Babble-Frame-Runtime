@@ -2,6 +2,7 @@
 
 #include "core/clock.h"
 #include "core/log.h"
+#include "core/threading.h"
 #include "model/face_shapes.h"
 #include "model/image_ops.h"
 #include "platform/process.h"
@@ -447,6 +448,15 @@ struct Trainer::Impl {
     std::vector<std::string> cnn_shapes;   // What the trainer kept.
     std::string addon_now;          // TrainerDeps::addon_model.
     std::string cnn_out_buf;
+    std::optional<bool> cnn_worn;   // The headset state that the trainer's CPUs are set for.
+    // The trainer would inherit the CPUs of the main loop, which are the slowest ones.
+    void place_cnn(bool worn) {
+        if (!cnn || cnn_worn == worn)
+            return;
+        cnn_worn = worn;
+        if (!set_process_cpus(cnn->pid(), worn ? deps.cpus_worn : deps.cpus))
+            LOG.warn("training: cannot choose the CPUs of the trainer: %s", strerror(errno));
+    }
     float cnn_progress = 0;
     std::string cnn_text;
     std::unique_ptr<Process> setup;   // install_pytorch.sh
@@ -608,7 +618,7 @@ struct Trainer::Impl {
             if (j.is_object() && fs::exists(set_dir / ("step_" + s.id + ".bin"))) {
                 st.recorded = true;
                 st.samples = j.value("samples", 0u);
-                st.quality = j.value("quality", 0.0f);
+                st.quality = s.path.empty() ? j.value("quality", 0.0f) : -1.0f;
                 st.recorded_at = j.value("recorded_at", 0.0);
                 st.base_model = j.value("base_model", "");
             }
@@ -1361,12 +1371,14 @@ void Trainer::offer_frames(const std::string &source, const StereoFrame &frames)
 void Trainer::tick(uint64_t now) {
     const std::string base = impl_->deps.base_model ? impl_->deps.base_model() : std::string();
     const std::string addon = impl_->deps.addon_model ? impl_->deps.addon_model() : std::string();
+    const bool worn = impl_->deps.worn && impl_->deps.worn();
     std::string say;
     {
         std::lock_guard lock(impl_->mu);
         Impl &im = *impl_;
         im.base_now = base;
         im.addon_now = addon;
+        im.place_cnn(worn);
         if (im.step) {
             const double t = double(now - im.step_start_ns) * 1e-9;
             if (t >= routine_.prep_s + routine_.step_duration(*im.step)) {
@@ -1800,6 +1812,7 @@ bool Trainer::train_cnn(int epochs, std::string *error) {
         return fail("cannot start Python: " + err);
     }
     im.cnn = std::move(p);
+    im.cnn_worn.reset();   // The next tick chooses the CPUs.
     im.cnn_id = id;
     im.cnn_set = im.set;
     im.cnn_steps = std::move(recorded);
@@ -1809,7 +1822,7 @@ bool Trainer::train_cnn(int epochs, std::string *error) {
     im.cnn_out_buf.clear();
     im.cnn_progress = 0;
     im.cnn_text = "starting";
-    im.message = "Training an add-on model from " + im.set + "; this can take 20 minutes";
+    im.message = "Training an add-on model from " + im.set + "; faster while you are not wearing the headset";
     LOG.info("training: started %s for %s from set %s", im.deps.script.c_str(), id.c_str(), im.set.c_str());
     return true;
 }

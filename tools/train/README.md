@@ -37,6 +37,7 @@ without extra shapes that were only recorded together with the built-in shape th
 - left/right pairs that only have two-sided takes (the model would make them always even), and
 - shapes that the built-in model follows about as well on the held-out frames. Its values are in the takes; they are
   compared as they are and with a fitted range, and the new model needs an error at least 20 % lower.
+  The left and right side of a shape are judged together, so that both come from the same model.
 
 If nothing is left, it fails and the built-in model stays alone. Old takes (128 x 128, 45 labels) can be mixed with new
 ones (224 x 224, all labels): they are scaled up, and new images are blurred to the same detail at random.

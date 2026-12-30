@@ -483,6 +483,82 @@ TEST_CASE("training: a configured Python without PyTorch does not hide the insta
     fs::remove_all(data);
 }
 
+TEST_CASE("training: the trainer runs on the fast CPUs, and on the slow ones while the headset is worn") {
+    if (std::thread::hardware_concurrency() < 2)
+        return;
+    const fs::path data = temp_data("cpus");
+    const std::string name = fast_session(data);
+    std::ofstream(data / "train_face.py") << "";
+    FakeFace face;
+    bool worn = false;
+    train::TrainerDeps deps;
+    deps.raw = &face.raw;
+    deps.data_dir = data;
+    deps.script = data / "train_face.py";
+    deps.python = (data / "python").string();
+    deps.speak = false;
+    deps.cpus = {1};
+    deps.cpus_worn = {0};
+    deps.worn = [&] { return worn; };
+    std::ofstream(deps.python) << "#!/bin/sh\n[ \"$1\" = -c ] && exit 0\nwhile :; do grep Cpus_allowed_list "
+                                  "/proc/$$/status > '" << (data / "now").string() << "'; sleep 0.05; done\n";
+    fs::permissions(deps.python, fs::perms::owner_all);
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    REQUIRE(t.record({"smile"}));
+    REQUIRE(face.run_until_idle(t, 0.5));
+    std::string err;
+    REQUIRE_MESSAGE(t.train_cnn(0, &err), err);
+    const auto runs_on = [&](const std::string &cpu) {
+        for (int i = 0; i < 600; i++) {
+            t.tick(mono_ns());
+            std::ifstream f(data / "now");
+            std::string key, value;
+            if (f >> key >> value && value == cpu)
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    };
+    CHECK(runs_on("1"));
+    worn = true;
+    CHECK(runs_on("0"));
+    worn = false;
+    CHECK(runs_on("1"));
+    t.cancel_cnn();
+    fs::remove_all(data);
+}
+
+TEST_CASE("training: a dot step has no score") {
+    const fs::path data = temp_data("dotscore");
+    const std::string name = fast_session(data);
+    {
+        std::ifstream in(data / "training" / "sets" / name / "session.json");
+        json j = json::parse(in);
+        j["routine"] = train::to_json(train::default_routine());
+        std::ofstream(data / "training" / "sets" / name / "session.json") << j;
+    }
+    const fs::path dir = data / "training" / "sets" / name;
+    for (const char *id : {"tongue_follow", "tongue_out"}) {
+        std::ofstream(dir / (std::string("step_") + id + ".bin")) << "x";
+        std::ofstream(dir / (std::string("step_") + id + ".json")) << R"({"samples": 800, "quality": 0.2})";
+    }
+    train::TrainerDeps deps;
+    deps.data_dir = data;
+    deps.speak = false;
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    int seen = 0;
+    for (const auto &s : t.status().steps)
+        if (s.id == "tongue_follow" || s.id == "tongue_out") {
+            seen++;
+            CHECK(s.recorded);
+            CHECK(s.quality == doctest::Approx(s.id == "tongue_follow" ? -1 : 0.2));
+        }
+    CHECK(seen == 2);
+    fs::remove_all(data);
+}
+
 TEST_CASE("training: skip goes on with the next step and keeps the earlier take") {
     const fs::path data = temp_data("skip");
     const std::string name = fast_session(data);

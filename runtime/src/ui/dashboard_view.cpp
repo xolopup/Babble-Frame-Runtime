@@ -175,8 +175,8 @@ Color phase_color(const std::string &phase) {
 }
 
 // The quality is how well the current model follows a step, so a poor step needs training most.
-const char *quality_word(float q) { return q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Poor"; }
-Color quality_color(float q) { return q >= 0.7f ? kGreen : q >= 0.4f ? kAmber : kRed; }
+const char *quality_word(float q) { return q < 0 ? "Recorded" : q >= 0.7f ? "Good" : q >= 0.4f ? "OK" : "Poor"; }
+Color quality_color(float q) { return q < 0 || q >= 0.7f ? kGreen : q >= 0.4f ? kAmber : kRed; }
 
 }
 
@@ -1572,7 +1572,8 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
         if (st.recorded) {
             const char *word = quality_word(st.quality);
             const Color qc = quality_color(st.quality);
-            const Rect pill{right - 70, mid - 14, 70, 28};
+            const float pill_w = std::max(70.0f, medium_.measure(word, 18) + 24);
+            const Rect pill{right - pill_w, mid - 14, pill_w, 28};
             c.fill_rect(pill, qc.with_alpha(56), 14);
             medium_.draw(c, pill.x + (pill.w - medium_.measure(word, 18)) / 2, mid + medium_.cap_height(18) / 2, word, 18,
                          qc);
@@ -1638,7 +1639,7 @@ void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, f
         const Rect card{x, 404, w, 252};
         c.fill_rect(card, kCard, 6);
         medium_.draw(c, tx, card.y + 42, "Add-on Model", 26, kText);
-        draw_wrapped(c, regular_, tx, card.y + 74, inner, "Adds detail to the built-in model. Takes up to 20 minutes.", 20,
+        draw_wrapped(c, regular_, tx, card.y + 74, inner, "Adds detail to the built-in model. Fastest with the headset off.", 20,
                      kMuted, 26, 2);
         const float by = card.y + 172;
         if (t.setup_running || t.setup_available) {

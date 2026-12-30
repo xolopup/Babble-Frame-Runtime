@@ -3,7 +3,9 @@
 #include "core/log.h"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include <pthread.h>
 #include <sched.h>
@@ -60,6 +62,23 @@ void apply_thread_spec(const ThreadSpec &spec) {
         if (setpriority(PRIO_PROCESS, gettid(), spec.nice) != 0)
             LOG.warn("%s: setpriority(%d) refused: %s", name.c_str(), spec.nice, strerror(errno));
     }
+}
+
+bool set_process_cpus(int pid, const std::vector<int> &cpus) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (cpus.empty())
+        for (int c = 0; c < CPU_SETSIZE; c++)
+            CPU_SET(c, &set);
+    for (int c : cpus)
+        if (c >= 0 && c < CPU_SETSIZE)
+            CPU_SET(c, &set);
+    bool ok = sched_setaffinity(pid, sizeof(set), &set) == 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc/" + std::to_string(pid) + "/task", ec), end; !ec && it != end;
+         it.increment(ec))
+        sched_setaffinity(atoi(it->path().filename().c_str()), sizeof(set), &set);   // A thread can end meanwhile.
+    return ok;
 }
 
 std::thread start_thread(ThreadSpec spec, std::function<void()> fn) {

@@ -251,7 +251,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
     </div>
     <div class="panel">
       <h2>2. Add-on model <span class="badge" id="tm-badge"></span></h2>
-      <p class="muted" style="margin:0 0 8px">Slow (up to 20 minutes, best while you're not in VR): trains a small second model on the open set with PyTorch on the headset. It runs beside the built-in model and only takes over the shapes it follows better, plus shapes the built-in model does not have. It works together with a correction. Each run is saved as a new model in the library.</p>
+      <p class="muted" style="margin:0 0 8px">Takes 10 to 20 minutes with the headset off, and much longer while you wear it: trains a small second model on the open set with PyTorch on the headset. It runs beside the built-in model and only takes over the shapes it follows better, plus shapes the built-in model does not have. It works together with a correction. Each run is saved as a new model in the library.</p>
       <div class="row">
         <button id="tm-train" class="primary">Train model</button>
         <button id="tm-setup" class="primary" hidden>Install PyTorch</button>

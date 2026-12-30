@@ -21,6 +21,9 @@ ThreadSpec thread_spec(const nlohmann::json &threads_cfg, const std::string &key
 // Applies the name, affinity and nice to the calling thread, and only logs a failure.
 void apply_thread_spec(const ThreadSpec &spec);
 
+// Lets all threads of the process `pid` run only on `cpus`; an empty list means every CPU. New threads inherit it.
+bool set_process_cpus(int pid, const std::vector<int> &cpus);
+
 // Starts a thread that applies the spec before it runs fn.
 std::thread start_thread(ThreadSpec spec, std::function<void()> fn);
 

@@ -342,6 +342,8 @@
   "training": {
     "enabled": true,
     "python": "~/edge-inference/.venv/bin/python",
+    "cpus": [2, 3, 4, 5, 6],
+    "cpus_worn": [0, 1],
     "speak": true
   },
   "web": {

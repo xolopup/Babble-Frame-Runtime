@@ -519,6 +519,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<train::Trainer> trainer;
     // The face model that runs now ("builtin:<file>" or "custom:<file>"), for the trainer; set once the pipelines exist.
     std::function<std::string()> face_model_id, face_addon;
+    std::atomic<bool> training_worn{false};   // Set in the main loop.
     if (const json tcfg = cfg.value("training", json::object());
         tcfg.value("enabled", true) && section(cfg, "pipelines").contains("face")) {
         train::TrainerDeps td;
@@ -534,6 +535,16 @@ int main(int argc, char **argv) {
             td.no_models = why;
         td.models_dir = paths::config_dir() / "models";
         td.speak = tcfg.value("speak", true);
+        const auto cpu_list = [&](const char *key) {
+            std::vector<int> cpus;
+            for (const auto &c : tcfg.value(key, json::array()))
+                if (c.is_number_integer())
+                    cpus.push_back(c.get<int>());
+            return cpus;
+        };
+        td.cpus = cpu_list("cpus");
+        td.cpus_worn = cpu_list("cpus_worn");
+        td.worn = [&training_worn] { return training_worn.load(); };
         td.base_model = [&face_model_id] { return face_model_id ? face_model_id() : std::string(); };
         td.addon_model = [&face_addon] { return face_addon ? face_addon() : std::string(); };
         trainer = std::make_unique<train::Trainer>(std::move(td));
@@ -1836,6 +1847,7 @@ int main(int argc, char **argv) {
             any_streaming = any_streaming || s.src->streaming();
         arbiter.tick(now, any_streaming);
         // When the user puts on or takes off the headset, the pipelines send neutral values and reset their state.
+        training_worn = steamvr.worn() == Worn::Yes;
         if (Worn w = steamvr.worn(); w != Worn::Unknown && w != last_worn) {
             if (last_worn != Worn::Unknown || w == Worn::No)
                 for (auto &p : pipelines)
