@@ -1633,7 +1633,7 @@ void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, f
         regular_.draw(c, tx + 24, card.y + 146 + regular_.cap_height(22) / 2, state, 22, kText);
         const std::string label = t.correction_ready ? "Retrain Correction" : "Train Correction";
         train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, card.y + 178, label, !t.correction_ready, true),
-                  "train_correction");
+                  "retrain_correction");
     }
     {
         const Rect card{x, 404, w, 252};

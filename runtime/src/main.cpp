@@ -1211,10 +1211,14 @@ int main(int argc, char **argv) {
             ok = trainer->rename_set(arg, &err);
         } else if (verb == "delete_set") {
             ok = trainer->delete_set(arg, &err);
-        } else if (verb == "train_correction" || verb == "train_and_use_correction") {
+        } else if (verb == "train_correction" || verb == "train_and_use_correction" ||
+                   verb == "retrain_correction") {
+            // "retrain" switches to the new correction if one from this set is in use.
+            const bool use = verb == "train_and_use_correction" ||
+                             (verb == "retrain_correction" && trainer->set_in_use("correction"));
             auto t = trainer->train_correction(&err);
             ok = t.has_value();
-            if (ok && verb == "train_and_use_correction")
+            if (ok && use)
                 set_correction(remap::face_correction_from_json(t->correction));
         } else if (verb == "use_correction") {   // The newest of the open set, as on the dashboard.
             ok = use_correction(trainer->latest_model("correction"));
@@ -1407,6 +1411,8 @@ int main(int argc, char **argv) {
             train_action(a, Origin::Web);
         if (trainer) {
             trainer->tick(mono_ns());
+            if (const std::string id = trainer->take_replacement_addon(); !id.empty())
+                train_action("use_model:" + id, Origin::Web);
             // Corrections and add-ons are for the built-in model only: switching to a personal model (from any page)
             // turns them off.
             if (cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) == "custom" &&

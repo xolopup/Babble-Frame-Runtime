@@ -295,7 +295,7 @@ public:
         std::optional<std::pair<std::string, std::string>> output_setting;
         std::optional<std::string> edit_text;   // The id of the text setting to type in with the keyboard.
         // A Train page action: "record_all", "record_missing", "record:<step id>", "stop", "forget:<step id>",
-        // "train_correction", "use_correction", "remove_correction", "train_model", "cancel_model", "use_model",
+        // "retrain_correction", "use_correction", "remove_correction", "train_model", "cancel_model", "use_model",
         // "copy_set:" (saves a copy of the open set under a dated name). The Redo group button records several steps in order, as "record:<id1>,<id2>,...".
         std::optional<std::string> train;
         bool open_web = false;   // Open the tuning web UI in a browser on the headset.

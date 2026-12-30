@@ -442,6 +442,7 @@ struct Trainer::Impl {
     std::unique_ptr<Process> cnn;
     std::string cnn_id;             // The library id the running personal model will get.
     std::string cnn_set;
+    std::string replacement_addon;  // See take_replacement_addon().
     std::vector<std::string> cnn_steps;
     uint64_t cnn_frames = 0;
     float cnn_val_loss = 0;
@@ -761,6 +762,13 @@ struct Trainer::Impl {
             return "";
         const std::string id = file.substr(prefix.size(), file.size() - prefix.size() - 5);
         return find_model(id) ? id : "";
+    }
+
+    // Whether the correction / add-on in use was trained from the set `from`.
+    bool in_use(const std::string &kind, const std::string &from) const {
+        const ModelInfo *m = kind == "correction" ? (correction_on ? find_model(correction_model) : nullptr)
+                                                  : find_model(installed_id(addon_now, "addon-"));
+        return m && m->kind == kind && m->set == from;
     }
 
     std::string latest(const std::string &kind) const {
@@ -1452,6 +1460,8 @@ void Trainer::tick(uint64_t now) {
                 const bool ok = code && *code == 0;
                 if (ok) {
                     im.message = "Add-on model trained and saved to the library; turn it on to use it";
+                    if (im.in_use("addon", im.cnn_set))
+                        im.replacement_addon = im.cnn_id;
                     LOG.info("training: add-on model %s trained (%s)", im.cnn_id.c_str(), im.cnn_text.c_str());
                 } else if (im.message.find("failed") == std::string::npos) {
                     const std::string why = im.last_trainer_error();
@@ -1894,6 +1904,16 @@ std::optional<ModelInfo> Trainer::model(const std::string &id) const {
 std::string Trainer::latest_model(const std::string &kind) const {
     std::lock_guard lock(impl_->mu);
     return impl_->latest(kind);
+}
+
+bool Trainer::set_in_use(const std::string &kind) const {
+    std::lock_guard lock(impl_->mu);
+    return impl_->in_use(kind, impl_->set);
+}
+
+std::string Trainer::take_replacement_addon() {
+    std::lock_guard lock(impl_->mu);
+    return std::exchange(impl_->replacement_addon, {});
 }
 
 std::optional<json> Trainer::load_correction(const std::string &id, std::string *error) const {

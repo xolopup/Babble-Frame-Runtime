@@ -289,6 +289,10 @@ public:
     bool delete_model(const std::string &id, std::string *error = nullptr);   // Not while it trains.
     // The open set's newest correction / add-on / personal model; "" if none.
     std::string latest_model(const std::string &kind) const;
+    // Whether the correction / add-on in use was trained from the open set. A retrained one then replaces it.
+    bool set_in_use(const std::string &kind) const;
+    // Once after an add-on finished training while an add-on from the same set was in use: the id of the new one.
+    std::string take_replacement_addon();
 
     void tick(uint64_t now_ns);
     Status status() const;

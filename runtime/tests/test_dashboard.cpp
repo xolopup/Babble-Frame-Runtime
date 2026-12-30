@@ -806,7 +806,7 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     view.set_page(DashboardView::Page::Train);
     view.render(c, s, rates(), std::nullopt);
     auto found = train_actions(view);
-    for (const char *want : {"record_all", "record_missing", "copy_set:", "train_correction", "use_correction",
+    for (const char *want : {"record_all", "record_missing", "copy_set:", "retrain_correction", "use_correction",
                              "train_model", "use_model", "record:neutral", "forget:neutral", "record:jaw_open",
                              "record:jaw_open,jaw_left,jaw_right,jaw_forward"}) {
         CAPTURE(want);
@@ -866,7 +866,7 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     found = train_actions(view);
     CHECK_FALSE(found.count("train_model"));
     CHECK_FALSE(found.count("install_pytorch"));
-    CHECK(found.count("train_correction"));
+    CHECK(found.count("retrain_correction"));
 
     // If it can be installed, there is a button for it, and one to cancel.
     s.train.setup_available = true;

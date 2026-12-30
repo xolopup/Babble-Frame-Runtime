@@ -529,6 +529,72 @@ TEST_CASE("training: the trainer runs on the fast CPUs, and on the slow ones whi
     fs::remove_all(data);
 }
 
+TEST_CASE("training: a retrained model replaces the one in use only if that came from the same set") {
+    const fs::path data = temp_data("replace");
+    fast_session(data, "one");
+    fast_session(data, "two");
+    std::ofstream(data / "train_face.py") << "";
+    FakeFace face;
+    std::string addon;
+    train::TrainerDeps deps;
+    deps.raw = &face.raw;
+    deps.data_dir = data;
+    deps.models_dir = data / "installed";
+    deps.script = data / "train_face.py";
+    deps.python = (data / "python").string();
+    deps.speak = false;
+    deps.addon_model = [&] { return addon; };
+    // A stand-in trainer that writes a model into the folder after --out.
+    std::ofstream(deps.python) << "#!/bin/sh\n[ \"$1\" = -c ] && exit 0\nwhile [ \"$1\" != --out ]; do shift; done\n"
+                                  "echo x > \"$2/personal.onnx\"; echo '{}' > \"$2/personal.json\"\n";
+    fs::permissions(deps.python, fs::perms::owner_all);
+    train::Trainer t(deps);
+    std::string err;
+    for (const char *set : {"one", "two"}) {
+        REQUIRE(t.open_set(set));
+        REQUIRE(t.record_all());
+        REQUIRE(face.run_until_idle(t, 0.5));
+    }
+    const auto train_addon = [&] {
+        REQUIRE_MESSAGE(t.train_cnn(0, &err), err);
+        for (int i = 0; i < 1000 && t.status().cnn_running; i++) {
+            t.tick(mono_ns());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        REQUIRE_FALSE(t.status().cnn_running);
+        return t.latest_model("addon");
+    };
+    // None is in use: the new one stays off.
+    const std::string first = train_addon();
+    REQUIRE_FALSE(first.empty());
+    CHECK(t.take_replacement_addon().empty());
+    // The first one is in use: the next one of the same set replaces it, once.
+    const auto file = t.install_model(first, &err);
+    REQUIRE_MESSAGE(file, err);
+    addon = *file;
+    const std::string second = train_addon();
+    CHECK(second != first);
+    CHECK(t.take_replacement_addon() == second);
+    CHECK(t.take_replacement_addon().empty());
+    // Training another set leaves it alone.
+    REQUIRE(t.open_set("one"));
+    train_addon();
+    CHECK(t.take_replacement_addon().empty());
+
+    // The same rule for a correction.
+    const auto c = t.train_correction(&err);
+    REQUIRE_MESSAGE(c, err);
+    CHECK_FALSE(t.set_in_use("correction"));
+    t.set_correction_active(true, c->id);
+    CHECK(t.set_in_use("correction"));
+    REQUIRE(t.open_set("two"));
+    CHECK_FALSE(t.set_in_use("correction"));
+    t.set_correction_active(false, "");
+    REQUIRE(t.open_set("one"));
+    CHECK_FALSE(t.set_in_use("correction"));
+    fs::remove_all(data);
+}
+
 TEST_CASE("training: a dot step has no score") {
     const fs::path data = temp_data("dotscore");
     const std::string name = fast_session(data);
