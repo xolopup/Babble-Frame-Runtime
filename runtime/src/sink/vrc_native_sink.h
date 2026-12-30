@@ -34,6 +34,7 @@ struct Target {
     enum Kind : uint8_t { None, Shapes, LeftX, LeftY, RightX, RightY, LeftOpen, RightOpen, LeftPupil, RightPupil };
     Kind kind = None;
     std::vector<uint8_t> shapes;   // The Unified Expressions indices for the Shapes kind.
+    bool extra = false;            // A shape of face::kExtraShapes, which wins over a built-in shape.
 };
 Target target_of(std::string_view signal);
 

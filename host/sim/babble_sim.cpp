@@ -390,6 +390,12 @@ int main(int argc, char **argv) {
     tdeps.models_dir = std::filesystem::path(config_dir) / "models";
     tdeps.speak = false;
     tdeps.base_model = [] { return std::string("builtin:simulated face"); };
+    std::mutex addon_mutex;
+    std::string addon_file;   // The add-on model "in use".
+    tdeps.addon_model = [&] {
+        std::lock_guard lock(addon_mutex);
+        return addon_file;
+    };
     train::Trainer trainer(tdeps);
     trainer.open_set("");
     deps.pictures_dir = "runtime/resources/train_pictures";
@@ -422,7 +428,7 @@ int main(int argc, char **argv) {
         eyecal.set_active(c ? c->id : std::string());
     };
     deps.eyecal_status = [&eyecal] { return train::to_json(eyecal.status()); };
-    deps.train_action = [&trainer, &stage, &eyecal, &set_eye](const std::string &a) -> std::string {
+    deps.train_action = [&trainer, &stage, &eyecal, &set_eye, &addon_mutex, &addon_file](const std::string &a) -> std::string {
         std::string err;
         if (a.rfind("eye_", 0) == 0) {
             const size_t colon = a.find(':');
@@ -513,7 +519,18 @@ int main(int argc, char **argv) {
             ok = use_corr(trainer.latest_model("correction"));
         else if (verb == "use_model" && !arg.empty() && trainer.model(arg) && trainer.model(arg)->kind == "correction")
             ok = use_corr(arg);
-        else if (verb == "remove_correction")
+        else if (verb == "use_model") {   // Only an add-on; the simulator has no face pipeline that would run it.
+            const std::string id = arg.empty() ? trainer.latest_model("addon") : arg;
+            const auto name = trainer.install_model(id, &err);
+            ok = name.has_value();
+            if (ok) {
+                std::lock_guard lock(addon_mutex);
+                addon_file = *name;
+            }
+        } else if (verb == "remove_addon") {
+            std::lock_guard lock(addon_mutex);
+            addon_file.clear();
+        } else if (verb == "remove_correction")
             set_corr(std::nullopt);
         else if (verb == "train_model")
             ok = trainer.train_cnn(3, &err);

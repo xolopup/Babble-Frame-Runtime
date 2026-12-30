@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <tuple>
@@ -1397,7 +1398,13 @@ void DashboardView::render_train_recording(Canvas &c, const TrainView &t, const 
     if (picture_) {
         c.fill_rect(picture, kPanel, 6);
         c.image(*picture_, int(picture.x), int(picture.y), 6);
-        caption(picture, "Do this (like a mirror)");
+        caption(picture, t.dot ? "Follow the dot (like a mirror)" : "Do this (like a mirror)");
+    }
+    if (t.dot) {   // The pictures of these steps have a guide circle with this radius around their centre.
+        constexpr float kReach = 110;
+        const float dx = picture.x + kTile / 2 + kReach * t.dot_x, dy = picture.y + kTile / 2 - kReach * t.dot_y;
+        c.fill_circle(dx, dy, 17, kText);
+        c.fill_circle(dx, dy, 13, kAccent);
     }
     c.fill_rect(camera, kPanel, 6);
     if (!t.frames_ok) {
@@ -1518,12 +1525,15 @@ void DashboardView::render_train_steps(Canvas &c, const TrainView &t, float x, f
         const auto &[group, ids] = groups[l.group];
         if (l.step == kHeader) {
             // The group button leaves out the optional steps, except to redo one that has a take.
+            // A group with only optional steps records them all.
+            const bool only_optional =
+                std::all_of(ids.begin(), ids.end(), [&](size_t i) { return t.steps[i].optional; });
             std::string all;
             size_t done = 0, count_all = 0;
             for (size_t i : ids) {
                 const TrainStep &st = t.steps[i];
                 done += st.recorded;
-                if (st.optional && !st.recorded)
+                if (st.optional && !st.recorded && !only_optional)
                     continue;
                 count_all++;
                 all += (all.empty() ? "record:" : ",") + st.id;
@@ -1627,8 +1637,8 @@ void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, f
     {
         const Rect card{x, 404, w, 252};
         c.fill_rect(card, kCard, 6);
-        medium_.draw(c, tx, card.y + 42, "Personal Model", 26, kText);
-        draw_wrapped(c, regular_, tx, card.y + 74, inner, "A new model, trained on this headset. Takes minutes.", 20,
+        medium_.draw(c, tx, card.y + 42, "Add-on Model", 26, kText);
+        draw_wrapped(c, regular_, tx, card.y + 74, inner, "Adds detail to the built-in model. Takes up to 20 minutes.", 20,
                      kMuted, 26, 2);
         const float by = card.y + 172;
         if (!t.cnn_available) {
@@ -1654,13 +1664,26 @@ void DashboardView::render_train_panel(Canvas &c, const TrainView &t, float x, f
             train_hit(render_button(c, tx + medium_.measure("Cancel", 24) + 48, by, "Cancel", false, true),
                       "cancel_model");
         } else {
-            const std::string state = !t.cnn_text.empty() ? t.cnn_text : !t.cnn_model.empty() ? "A model is ready." : "";
-            regular_.draw(c, tx, card.y + 148, fit(regular_, state, 20, inner), 20, kMuted);
-            const Rect train = render_button(c, tx + medium_.measure("Train Model", 24) + 48, by, "Train Model",
-                                             t.cnn_model.empty() && t.correction_ready, true);
-            train_hit(train, "train_model");
-            if (!t.cnn_model.empty())
-                train_hit(render_button(c, x + w - 20, by, "Use Model", true, true), "use_model");
+            // The switch turns the add-on on or off, as for the correction.
+            const bool ready = !t.cnn_model.empty();
+            float state_w = inner - 24;
+            if (ready || t.cnn_active) {
+                const Rect sw{x + w - 20 - 92, card.y + 112, 92, 52};
+                const Rect hit{sw.x - 70, sw.y - 6, x + w - (sw.x - 70), sw.h + 12};
+                render_switch(c, sw, t.cnn_active, hovered(hit), kGreen);
+                regular_.draw(c, sw.x - 56, sw.y + 26 + regular_.cap_height(21) / 2, "Use", 21, kText);
+                train_hit(hit, t.cnn_active ? "remove_addon" : "use_model");
+                state_w = hit.x - 8 - (tx + 24);
+            }
+            std::string state = !t.cnn_text.empty() ? t.cnn_text : ready ? "Ready" : "Not trained yet";
+            if (!state.empty())
+                state[0] = char(std::toupper(static_cast<unsigned char>(state[0])));
+            c.fill_circle(tx + 7, card.y + 138, 7, t.cnn_active ? kGreen : kGrey);
+            regular_.draw(c, tx + 24, card.y + 138 + regular_.cap_height(22) / 2, fit(regular_, state, 22, state_w), 22,
+                          kText);
+            const std::string label = ready ? "Retrain Model" : "Train Model";
+            train_hit(render_button(c, tx + medium_.measure(label, 24) + 48, by, label, !ready && t.correction_ready, true),
+                      "train_model");
         }
     }
     if (!t.message.empty())

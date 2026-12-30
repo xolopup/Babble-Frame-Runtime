@@ -29,20 +29,23 @@ TEST_CASE("training routine: the default routine is valid and the timeline gives
         CHECK(ids.insert(s.id).second);
         groups.insert(s.group);
         for (const auto &[shape, v] : s.targets)
-            CHECK_MESSAGE(std::find(face::kShapes.begin(), face::kShapes.end(), shape) != face::kShapes.end(), shape);
+            CHECK_MESSAGE((face::find_extra(shape) ||
+                           std::find(face::kShapes.begin(), face::kShapes.end(), shape) != face::kShapes.end()), shape);
     }
     CHECK(groups.count("Tongue"));
-    // The steps that "Record All" covers reach every shape; the optional ones only add one-sided takes.
-    std::set<std::string> covered;
+    // The steps that "Record All" covers reach every shape; the optional ones add one-sided takes and extra shapes.
+    std::set<std::string> covered, extra_covered;
     for (const auto &s : r.steps)
-        if (!s.optional)
-            for (const auto &[shape, v] : s.targets)
-                covered.insert(shape);
+        for (const auto &[shape, v] : s.targets)
+            if (v > 0)
+                (s.optional ? extra_covered : covered).insert(shape);
+    for (const auto &e : face::kExtraShapes)
+        CHECK_MESSAGE(extra_covered.count(e.name), e.name);
     for (const char *shape : face::kShapes)
         CHECK_MESSAGE(covered.count(shape), shape);
     for (const auto &s : r.steps)
         CHECK_MESSAGE(s.optional == (s.id == "smile_left" || s.id == "smile_right" || s.id == "frown_left" ||
-                                     s.id == "frown_right"), s.id);
+                                     s.id == "frown_right" || s.id == "tongue_follow_wide" || s.group == "More shapes"), s.id);
     std::string err;
     const auto back = train::routine_from_json(train::to_json(r), &err);
     REQUIRE_MESSAGE(back, err);
@@ -197,7 +200,7 @@ TEST_CASE("training: per-step takes, redo of one step, stop, forget and the corr
     REQUIRE(fs::exists(dir / "step_smile.bin"));
     const auto smile_time = fs::last_write_time(dir / "step_smile.bin");
     const auto jaw_size = fs::file_size(dir / "step_jaw_open.bin");
-    CHECK(jaw_size == 16 + st.steps[0].samples * (8 + 45 * 4 * 2 + 128 * 128));
+    CHECK(jaw_size == 24 + st.steps[0].samples * (8 + (63 + 45) * 4 + 224 * 224));
 
     // Redo only the jaw step: the smile take stays as it was.
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -262,6 +265,122 @@ TEST_CASE("training: per-step takes, redo of one step, stop, forget and the corr
     CHECK(t.latest_model("correction") == jaw_only->id);
     REQUIRE(t.record_missing(&err));   // Now smile is missing.
     t.stop_recording();
+    fs::remove_all(data);
+}
+
+TEST_CASE("training: the dot step labels the tongue by the dot, and split shapes follow their base shape") {
+    const train::Routine r = train::default_routine();
+    const auto step = [&](const char *id) {
+        return *std::find_if(r.steps.begin(), r.steps.end(), [&](const train::Step &s) { return s.id == id; });
+    };
+    const auto value = [&](const std::vector<float> &v, const std::string &name) {
+        for (size_t i = 0; i < face::kShapes.size(); i++)
+            if (name == face::kShapes[i])
+                return v[i];
+        for (size_t i = 0; i < face::kExtraShapes.size(); i++)
+            if (name == face::kExtraShapes[i].name)
+                return v[face::kShapes.size() + i];
+        return -1.0f;
+    };
+    std::vector<float> v(train::kLabelCount);
+    CHECK_FALSE(train::dot_at(r, step("tongue_up"), 5));
+    for (const char *id : {"tongue_follow", "tongue_follow_wide"}) {
+        const train::Step s = step(id);
+        std::set<int> octants;
+        train::Dot last{};
+        for (double t = 0; t < r.step_duration(s); t += 0.02) {
+            const auto d = train::dot_at(r, s, t);
+            REQUIRE(d);
+            CHECK(std::hypot(d->x, d->y) <= 1.001);
+            CHECK(std::hypot(d->x - last.x, d->y - last.y) < 0.03);   // It never jumps (at most 1.5 radii per second).
+            last = *d;
+            if (std::hypot(d->x, d->y) > 0.8)
+                octants.insert(int(std::floor((std::atan2(d->y, d->x) + M_PI) / (M_PI / 4)) + 8) % 8);
+            // The labels are those of the dot a moment ago, and never both sides at once.
+            train::step_values(r, s, t, v.data());
+            const auto lag = train::dot_at(r, s, t - 0.3);
+            const float label = *train::step_label(r, s, t);
+            CHECK(value(v, "tongueRight") - value(v, "tongueLeft") == Approx(label * lag->x));
+            CHECK(value(v, "tongueUp") - value(v, "tongueDown") == Approx(label * lag->y));
+            CHECK(value(v, "tongueLeft") * value(v, "tongueRight") == 0.0f);
+            CHECK(value(v, "tongueOut") == label);
+        }
+        CHECK(octants.size() == 8);
+    }
+    const double hold = r.relax_s + r.ramp_s + 0.5;
+    train::step_values(r, step("funnel"), hold, v.data());
+    CHECK(value(v, "mouthFunnel") == 1.0f);
+    CHECK(value(v, "lipFunnelUpper") == 1.0f);
+    CHECK(value(v, "lipFunnelLower") == 1.0f);
+    CHECK(value(v, "mouthTightenerLeft") == 0.0f);
+    train::step_values(r, step("funnel_upper"), hold, v.data());
+    CHECK(value(v, "mouthFunnel") == 0.5f);
+    CHECK(value(v, "lipFunnelUpper") == 1.0f);
+    CHECK(value(v, "lipFunnelLower") == 0.0f);
+}
+
+TEST_CASE("training: takes of older runtimes still train a correction, and add-on models live in the library") {
+    const fs::path data = temp_data("addon");
+    const std::string name = fast_session(data);
+    const fs::path dir = data / "training" / "sets" / name;
+    {   // A take in the older format: 45 labels, 128 x 128 images. The base value is half the label.
+        std::ofstream f(dir / "step_jaw_open.bin", std::ios::binary);
+        f.write("BBLTRN01", 8);
+        const uint32_t wh[2] = {128, 128};
+        f.write(reinterpret_cast<const char *>(wh), 8);
+        const std::vector<char> img(128 * 128);
+        for (uint64_t i = 0; i < 200; i++) {
+            float label[45] = {}, base[45] = {};
+            label[4] = float(i % 100) / 99;   // jawOpen
+            base[4] = label[4] / 2;
+            f.write(reinterpret_cast<const char *>(&i), 8);
+            f.write(reinterpret_cast<const char *>(label), sizeof(label));
+            f.write(reinterpret_cast<const char *>(base), sizeof(base));
+            f.write(img.data(), std::streamsize(img.size()));
+        }
+        std::ofstream(dir / "step_jaw_open.json") << json{{"id", "jaw_open"}, {"samples", 200}};
+    }
+    const fs::path lib = data / "training" / "models" / "a-1";
+    fs::create_directories(lib);
+    std::ofstream(lib / "personal.onnx") << "onnx";
+    std::ofstream(lib / "personal.json") << "{}";
+    std::ofstream(lib / "model.json") << json{{"id", "a-1"}, {"name", "My add-on"}, {"kind", "addon"}, {"set", name},
+                                              {"created", 5.0}, {"shapes", {"tongueUp", "jawClench"}}};
+    std::string addon;
+    train::TrainerDeps deps;
+    deps.data_dir = data;
+    deps.models_dir = data / "installed";
+    deps.speak = false;
+    deps.addon_model = [&] { return addon; };
+    train::Trainer t(deps);
+    REQUIRE(t.open_set(name));
+    std::string err;
+    const auto trained = t.train_correction(&err);
+    REQUIRE_MESSAGE(trained, err);
+    CHECK(t.status().correction_error < 0.03f);
+    // The set describes the new take format now.
+    json session = json::parse(std::ifstream(dir / "session.json"));
+    CHECK(session["shapes"].size() == train::kLabelCount);
+    CHECK(session["image"]["width"] == train::kImageSize);
+    CHECK(session["extra_base"]["lipFunnelUpper"] == "mouthFunnel");
+
+    CHECK(t.latest_model("addon") == "a-1");
+    CHECK(t.status().cnn_model == "a-1");
+    REQUIRE(t.model("a-1"));
+    CHECK(t.model("a-1")->shapes == std::vector<std::string>{"tongueUp", "jawClench"});
+    const auto file = t.install_model("a-1", &err);
+    REQUIRE_MESSAGE(file, err);
+    CHECK(*file == "addon-a-1.onnx");
+    CHECK(fs::exists(deps.models_dir / "addon-a-1.json"));
+    addon = *file;
+    t.tick(mono_ns());
+    CHECK(t.status().active_addon == "a-1");
+    CHECK(t.status().active_personal.empty());
+    addon.clear();
+    t.tick(mono_ns());
+    CHECK(t.status().active_addon.empty());
+    CHECK(t.delete_model("a-1", &err));
+    CHECK_FALSE(fs::exists(deps.models_dir / "addon-a-1.onnx"));
     fs::remove_all(data);
 }
 
@@ -378,10 +497,11 @@ TEST_CASE("training sets: a set of an older runtime gets the new steps and keeps
     const json after = json::parse(std::ifstream(dir / "session.json"));
     CHECK(after["routine"] == train::to_json(t.routine()));
     CHECK(after["created"] == j["created"]);
-    CHECK(after["shapes"] == j["shapes"]);
+    CHECK(after["shapes"].size() == train::kLabelCount);   // The new takes have the extra shapes too.
     // "Record all" leaves the optional steps out.
     REQUIRE(t.record_all());
-    CHECK(t.status().queue_len == steps.size() - 4);
+    CHECK(t.status().queue_len ==
+          size_t(std::count_if(steps.begin(), steps.end(), [](const auto &x) { return !x.optional; })));
     t.stop_recording();
     fs::remove_all(data);
 }
@@ -515,7 +635,7 @@ TEST_CASE("training library: a correction learns only from takes of the built-in
     CHECK_FALSE(t.model(a->id));
     CHECK_FALSE(fs::exists(data / "training" / "models" / a->id));
     CHECK_FALSE(t.delete_model(a->id, &err));
-    CHECK_FALSE(t.install_personal(a->id, &err));   // Not a personal model (and gone).
+    CHECK_FALSE(t.install_model(a->id, &err));   // Not a personal model (and gone).
     fs::remove_all(data);
 }
 
@@ -554,7 +674,7 @@ TEST_CASE("training: sessions of older runtimes move to the sets, and their resu
     const std::string personal = t.latest_model("personal");
     REQUIRE_FALSE(personal.empty());
     std::string err;
-    const auto file = t.install_personal(personal, &err);
+    const auto file = t.install_model(personal, &err);
     REQUIRE_MESSAGE(file, err);
     CHECK(*file == "personal-" + personal + ".onnx");
     CHECK(fs::exists(data / "installed" / *file));

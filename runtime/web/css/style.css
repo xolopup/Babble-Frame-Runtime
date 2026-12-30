@@ -268,6 +268,10 @@ td.skip { color: var(--warn); }
 .train-views figure[hidden] { display: none; }
 .train-views img { display: block; width: 280px; height: 280px; object-fit: contain; border-radius: 8px;
     background: #1f2430; margin-bottom: 4px; }   /* The pictures have light lines, so they need a dark tile. */
+.train-pic { position: relative; }
+.train-pic i { position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%;
+    background: #1a73e8; border: 3px solid #fff; box-sizing: border-box; transition: left .1s linear, top .1s linear; }
+.train-pic i[hidden] { display: none; }
 .train-card { text-align: center; padding: 10px 6px; }
 .train-phase { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .train-instr { font-size: 30px; font-weight: 600; margin: 8px 0; line-height: 1.25; text-wrap: balance; }

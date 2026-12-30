@@ -170,13 +170,15 @@ struct TrainView {
     std::string step_id, step_label, instruction;   // The id also names the reference picture.
     float phase_left_s = 0;
     float label = 0;               // 0..1, the expression strength to follow now.
+    bool dot = false;              // Draw the dot to follow on the picture: x -1 (left) .. 1, y -1 (down) .. 1.
+    float dot_x = 0, dot_y = 0;
     size_t queue_pos = 0, queue_len = 0;   // queue_pos is 0 for the first step of the queue.
     bool frames_ok = true;
     std::vector<TrainStep> steps;
     std::string set;               // The open recording set.
     bool correction_ready = false, correction_active = false;
     float correction_error = 0;
-    bool cnn_available = false, cnn_running = false;
+    bool cnn_available = false, cnn_running = false, cnn_active = false;   // The add-on model.
     std::string cnn_unavailable, cnn_text, cnn_model;
     float cnn_progress = 0;
     std::string message;

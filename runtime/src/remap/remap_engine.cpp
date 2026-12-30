@@ -4,6 +4,8 @@
 #include "remap/remap.h"
 #include "remap/remap_internal.h"
 
+#include "model/face_shapes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -52,6 +54,15 @@ struct Engine::Plan {
     // The face correction: raw indices of its inputs (-1 = missing, read as 0) and outputs (-1 = skipped).
     bool correction = false;
     std::vector<int> corr_in, corr_out;
+    // The add-on model: raw indices of its value (-1 = none) and of the shape it replaces. An extra shape without an
+    // add-on value follows its base shape, before (raw index) and after mapping (output index); -1 = missing.
+    struct Overlay {
+        int src = -1;
+        uint32_t dst = 0;
+        bool extra = false, active = false;
+        int base = -1, out = -1, base_out = -1;
+    };
+    std::vector<Overlay> overlays;   // The built-in shapes first, because extra shapes read them.
     // The eye calibration: raw indices per eye of X, Y, Lid, Widen, Squint (-1 = missing).
     bool eye_cal = false;
     int eye_raw[2][5];
@@ -162,6 +173,8 @@ bool Engine::compile(const std::vector<std::string> &raw_names) {
 
     for (uint32_t i = 0; i < raw_names.size(); i++) {
         const std::string &name = raw_names[i];
+        if (name.starts_with(face::kAddonPrefix))
+            continue;   // Goes out as the shape it replaces.
         Plan::Item item;
         item.raw = int(i);
         if (!profile_.bypass && !detail::is_internal(name)) {
@@ -193,6 +206,30 @@ bool Engine::compile(const std::vector<std::string> &raw_names) {
     for (int s = 0; s < Plan::kEyeSlots; s++) {
         const auto it = std::find(plan->out_names.begin(), plan->out_names.end(), kEyeNames[s]);
         plan->eye[s] = it == plan->out_names.end() ? -1 : int(it - plan->out_names.begin());
+    }
+    const auto find_out = [&](std::string_view name) {
+        const auto it = std::find(plan->out_names.begin(), plan->out_names.end(), name);
+        return it == plan->out_names.end() ? -1 : int(it - plan->out_names.begin());
+    };
+    for (uint32_t i = 0; i < raw_names.size(); i++) {
+        if (!raw_names[i].starts_with(face::kAddonPrefix))
+            continue;
+        const std::string name = raw_names[i].substr(face::kAddonPrefix.size());
+        const int dst = find(name);
+        if (dst >= 0 && !face::find_extra(name))
+            plan->overlays.push_back({int(i), uint32_t(dst)});
+    }
+    for (const auto &x : face::kExtraShapes) {
+        const int dst = find(x.name);
+        if (dst < 0)
+            continue;
+        Plan::Overlay o{find(std::string(face::kAddonPrefix) + x.name), uint32_t(dst), true};
+        o.out = find_out(x.name);
+        if (*x.base) {
+            o.base = find(x.base);
+            o.base_out = find_out(x.base);
+        }
+        plan->overlays.push_back(o);
     }
     const FaceCorrection &fc = profile_.correction;
     if (!profile_.bypass && fc.enabled && !fc.outputs.empty() &&
@@ -380,7 +417,8 @@ void Engine::run(const Signal *raw, size_t n, uint64_t now_ns, Signal *mapped, S
     if (!plan_)
         return;
     Plan &plan = *plan_;
-    if (plan.correction || plan.eye_cal)
+    const bool changes = plan.correction || plan.eye_cal || !plan.overlays.empty();
+    if (changes)
         plan.scratch.assign(raw, raw + n);
     if (plan.correction) {
         // The corrected outputs replace their raw values for everything below (maps, combines, calibration).
@@ -413,7 +451,18 @@ void Engine::run(const Signal *raw, size_t n, uint64_t now_ns, Signal *mapped, S
             apply_eye_calibration(profile_.eye_calibration.eyes[size_t(e)], v[0], v[1], v[2], v[3], v[4]);
         }
     }
-    if (plan.correction || plan.eye_cal)
+    for (auto &o : plan.overlays) {
+        const Signal *src = o.src >= 0 && size_t(o.src) < n ? &raw[o.src] : nullptr;
+        o.active = src && src->confidence > 0;
+        if (o.dst >= n)
+            continue;
+        if (o.active)
+            plan.scratch[o.dst] = *src;
+        else if (o.extra)
+            plan.scratch[o.dst] = o.base >= 0 && size_t(o.base) < n ? plan.scratch[size_t(o.base)]
+                                                                   : Signal{0, 0, src ? src->t_ns : 0};
+    }
+    if (changes)
         raw = plan.scratch.data();
     const auto at = [&](uint32_t i) { return i < n ? raw[i] : Signal{}; };
     for (size_t i = 0; i < plan.items.size(); i++) {
@@ -443,6 +492,18 @@ void Engine::run(const Signal *raw, size_t n, uint64_t now_ns, Signal *mapped, S
         if (item.calib)
             record(*item.calib, s.value);
         mapped[i] = map_value(*item.map, *item.st, s, now_ns, trace);
+    }
+    // An extra shape that only follows its base shape also follows the mapping of that shape (or that it is hidden).
+    for (const auto &o : plan.overlays) {
+        if (!o.extra || o.active || o.base < 0 || o.out < 0 || plan.items[size_t(o.out)].map)
+            continue;
+        Signal &m = mapped[size_t(o.out)];
+        if (o.base_out >= 0)
+            m = mapped[size_t(o.base_out)];
+        else
+            m.value = 0;
+        if (traces)
+            traces[size_t(o.out)].final = m.value;
     }
     link_eyes(mapped, traces, now_ns);
 }

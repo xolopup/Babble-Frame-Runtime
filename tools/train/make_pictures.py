@@ -164,37 +164,40 @@ def outline(jaw_dx=0.0, jaw_dy=0.0, puff=0.0):
     return spline(side(-1) + side(1)[::-1])
 
 
-def nose(c, lift=0.0):
-    """Nose tip, wings and nostrils; lift raises the wings and wrinkles the bridge."""
+def nose(c, lift=0.0, flare=0.0):
+    """Nose tip, wings and nostrils; lift raises the wings and wrinkles the bridge, flare widens the nostrils."""
     for s in (-1, 1):
         def P(x, y):
             return (CX + s * x, y)
         c.curve([P(19, 4), P(17, 32 - lift * .3), P(20 + lift * .1, 58 - lift * .6)], FAINT, 2.5)
-        c.curve([P(20, 66 - lift), P(31 + lift * .2, 74 - lift), P(32 + lift * .25, 90 - lift), P(22, 97 - lift)],
+        c.curve([P(20 + flare * .3, 66 - lift), P(31 + lift * .2 + flare, 74 - lift - flare * .2),
+                 P(32 + lift * .25 + flare * 1.2, 90 - lift), P(22 + flare * .9, 97 - lift + flare * .1)],
                 LINE, 3)
-        c.oval(CX + s * 13, 95 - lift * .5, 6, 3.6 + lift * .08, MOUTH)
+        c.oval(CX + s * (13 + flare * .55), 95 - lift * .5 - flare * .25, 6 + flare * .5,
+               3.6 + lift * .08 + flare * .3, MOUTH)
     c.curve([(CX - 9, 100), (CX, 104 - lift * .2), (CX + 9, 100)], LINE, 3)
 
 
-def face(c, jaw_dx=0.0, jaw_dy=0.0, puff=0.0, lift=0.0, ghost=False, chin=True):
+def face(c, jaw_dx=0.0, jaw_dy=0.0, puff=0.0, lift=0.0, ghost=False, chin=True, flare=0.0):
     pts = outline(jaw_dx, jaw_dy, puff)
     c.fill(pts, SKIN)
     if ghost:
         c.dashes(outline(), SOFT)
     c.line(pts, LINE, 4)
-    nose(c, lift)
+    nose(c, lift, flare)
     if chin:
         x, y = CX + jaw_dx, 228 + jaw_dy
         c.curve([(x - 15, y + 2), (x, y - 2), (x + 15, y + 2)], FAINT, 3)
     c.zoom = ZOOM
 
 
-def mouth(c, w=46.0, cx=CX, cy=CY, left=(0, 0), right=(0, 0), up=0.0, dn=0.0, tu=11.0, tl=14.0, power=2.0,
+def mouth(c, w=46.0, cx=CX, cy=CY, left=(0, 0), right=(0, 0), up=0.0, dn=0.0, tu=11.0, tl=14.0, power=2.0, bend=1.8,
           low_dx=0.0, teeth_u=0.0, teeth_l=0.0, bow=3.0, arch=0.0, square=.7, clench=False, lip_u=True,
           lip_l=True, seam=LINE, tongue_floor=False):
     """Lips, mouth interior and teeth. left / right move a corner (x outward, y down), up / dn open the lips from the
     corner line, tu / tl are the lip thicknesses (a smaller square = fuller
-    toward the corners), arch lifts the middle of the closed line."""
+    toward the corners), arch lifts the middle of the closed line, a larger
+    bend keeps a moved corner's rise or drop close to the corner."""
     N = 48
     iu, il, ou, ol = [], [], [], []
     for i in range(N + 1):
@@ -202,7 +205,7 @@ def mouth(c, w=46.0, cx=CX, cy=CY, left=(0, 0), right=(0, 0), up=0.0, dn=0.0, tu
         a = abs(t)
         dx, dy = left if t < 0 else right
         x = cx + t * w + (-dx if t < 0 else dx) * a ** 1.5
-        base = cy + dy * a ** 1.8 - arch * (1 - a ** 2)
+        base = cy + dy * a ** bend - arch * (1 - a ** 2)
         gape = max(0.0, 1 - a ** power) ** 0.5
         lip = max(0.0, 1 - a ** 2.4) ** square
         cupid = bow * (math.exp(-((a - .22) / .16) ** 2) - math.exp(-(a / .12) ** 2))
@@ -504,16 +507,7 @@ def tongue_out(c):
     k = Canvas()
     profile(k, open_=24, inner=lambda: tongue(k, [(160, 160), (110, 162), (48, 163)], [10, 13, 10], groove=False))
     k.arrow((106, 198), (48, 198), w=11, head=16)
-    r = 55 * SS
-    side = k.im.crop((22 * SS, 82 * SS, 162 * SS, 222 * SS)).resize((2 * r, 2 * r), Image.LANCZOS)
-    x, y = 255, 220
-    c.zoom = 1.0
-    c.oval(x, y, 58, 58, SOFT)
-    c.oval(x, y, 55, 55, CARD)
-    mask = Image.new("L", side.size, 0)
-    ImageDraw.Draw(mask).ellipse([0, 0, 2 * r - 1, 2 * r - 1], fill=255)
-    mask.paste(0, (0, 0), ImageChops.invert(side.split()[3]))
-    c.im.paste(side.convert("RGB"), (x * SS - r, y * SS - r), mask)
+    inset(c, k)
 
 
 def tongue_up(c):
@@ -603,9 +597,9 @@ def tongue_twist_left(c):
 
 # ---------------------------------------------------------------------------------------------- the side view
 
-def profile(c, jaw=0.0, open_=0.0, inner=None):
+def profile(c, jaw=0.0, open_=0.0, inner=None, upper_lip=None, lower_lip=None):
     """The face from the side, looking left. jaw pushes the lower jaw forward, open_ lowers it, inner() draws what
-    comes out between the lips."""
+    comes out between the lips. upper_lip / lower_lip replace the front edge of a lip, from top to bottom."""
     top = [(132, -12), (124, 20), (98, 60), (90, 76), (102, 89), (122, 95), (121, 108), (114, 118)]
 
     def low(j, o):
@@ -621,9 +615,9 @@ def profile(c, jaw=0.0, open_=0.0, inner=None):
            SKIN)
     if j:
         c.dashes(spline(low(0, 0)), SOFT)
-    lips = [spline([(114, 118), (105, 131), (107, 144), (118, 149)]) + [corner]
+    lips = [spline(upper_lip or [(114, 118), (105, 131), (107, 144), (118, 149)]) + [corner]
             + spline([corner, (132, 132), (114, 118)]),
-            spline([(118 - j, 153 + o), (107 - j, 158 + o), (107 - j, 172 + o), (121 - j, 184 + o)])
+            spline(lower_lip or [(118 - j, 153 + o), (107 - j, 158 + o), (107 - j, 172 + o), (121 - j, 184 + o)])
             + spline([(121 - j, 184 + o), (134 - j * .7, 170 + o * .9), corner])]
     for pts in lips:
         c.fill(pts, LIP)
@@ -634,6 +628,28 @@ def profile(c, jaw=0.0, open_=0.0, inner=None):
     c.curve([(134, 60), (146, 72), (143, 87), (131, 90)], LINE, 3)
     c.oval(117, 90, 6, 3, MOUTH)
     c.curve([(256, 200 + o * .4), (268, 150), (270, 100)], FAINT, 3)
+
+
+def inset(c, k, y=220):
+    """Puts the mouth part of the side view k in a small circle on the right."""
+    r = 55 * SS
+    side = k.im.crop((22 * SS, 82 * SS, 162 * SS, 222 * SS)).resize((2 * r, 2 * r), Image.LANCZOS)
+    x = 255
+    c.zoom = 1.0
+    c.oval(x, y, 58, 58, SOFT)
+    c.oval(x, y, 55, 55, CARD)
+    mask = Image.new("L", side.size, 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, 2 * r - 1, 2 * r - 1], fill=255)
+    mask.paste(0, (0, 0), ImageChops.invert(side.split()[3]))
+    c.im.paste(side.convert("RGB"), (x * SS - r, y * SS - r), mask)
+
+
+def lip_inset(c, arrow, y=220, **lips):
+    """The side view of a lip shape, see profile()."""
+    k = Canvas()
+    profile(k, open_=4, **lips)
+    k.arrow(*arrow, w=10, head=15)
+    inset(c, k, y)
 
 
 def tongue_curl_up(c):
@@ -648,6 +664,145 @@ def tongue_bend_down(c):
     c.arrow((82, 124), (42, 138), (27, 180), (34, 236), w=9, head=13)
 
 
+# ---------------------------------------------------------------------------------------------- finer steps
+
+def jaw_clench(c):
+    face(c)
+    mouth(c, w=46, cy=166, up=15, dn=15, power=4, teeth_u=17, teeth_l=17, clench=True, tu=8, tl=9)
+    # the tight jaw muscles
+    both(lambda P: c.curve([P(70, 136), P(78, 152), P(74, 174)], LINE, 4))
+    both(lambda P: c.curve([P(63, 144), P(68, 156), P(65, 170)], SOFT, 3))
+    both(lambda P: c.arrow(P(134, 98), P(134, 152), fixed=True))
+    both(lambda P: c.arrow(P(134, 238), P(134, 184), fixed=True))
+
+
+def jaw_backward(c):
+    profile(c, jaw=-24)
+    c.arrow((74, 282), (162, 282), w=10, head=15)
+
+
+def funnel_upper(c):
+    face(c)
+    mouth(c, w=42, cy=168, up=5, dn=5, tu=30, tl=11, bow=2, square=.42)
+    # the inside of the lip, turned outward
+    c.curve([(CX - 33, 159), (CX - 20, 148), (CX, 145), (CX + 20, 148), (CX + 33, 159)], LIP_DARK, 3)
+    both(lambda P: c.arrow(P(30, 132), P(58, 106), w=6.5, head=10))
+    lip_inset(c, [(66, 156), (44, 138), (44, 112), (66, 96)],
+              upper_lip=[(114, 116), (100, 120), (86, 106), (78, 112), (86, 134), (118, 150)])
+
+
+def funnel_lower(c):
+    face(c, chin=False)
+    mouth(c, w=42, cy=156, up=5, dn=5, tu=9, tl=32, square=.42)
+    c.curve([(CX - 33, 165), (CX - 20, 177), (CX, 180), (CX + 20, 177), (CX + 33, 165)], LIP_DARK, 3)
+    both(lambda P: c.arrow(P(30, 192), P(58, 216), w=6.5, head=10))
+    lip_inset(c, [(66, 148), (44, 166), (44, 192), (66, 208)], y=66,
+              lower_lip=[(118, 156), (86, 172), (78, 194), (86, 200), (100, 186), (121, 190)])
+
+
+def half_pucker(c, upper):
+    """One lip pushed forward to a small round point, the other relaxed."""
+    face(c)
+    s = 1 if upper else -1
+    y = CY - 2
+    mouth(c, w=42, cy=y, tu=6 if upper else 10, tl=13 if upper else 6)
+    lip = spline([(CX - 25, y), (CX - 21, y - s * 17), (CX - 9, y - s * 26), (CX, y - s * (21 if upper else 27)),
+                  (CX + 9, y - s * 26), (CX + 21, y - s * 17), (CX + 25, y), (CX, y + s * 5)], closed=True)
+    c.fill(lip, LIP)
+    c.line(lip, LINE, 3)
+    for x in (-13, -5, 5, 13):
+        c.line([(CX + x * .8, y - s * 3), (CX + x * 1.1, y - s * 14)], LIP_DARK, 2.6)
+
+
+def pucker_upper(c):
+    half_pucker(c, True)
+    both(lambda P: c.arrow(P(80, 150), P(36, 150)))
+    lip_inset(c, [(66, 134), (28, 134)], upper_lip=[(114, 114), (92, 122), (74, 131), (76, 140), (118, 150)])
+
+
+def pucker_lower(c):
+    half_pucker(c, False)
+    both(lambda P: c.arrow(P(80, 182), P(36, 182)))
+    lip_inset(c, [(66, 172), (28, 172)], y=66, lower_lip=[(118, 156), (76, 166), (74, 176), (92, 184), (121, 190)])
+
+
+def mouth_upper_left(c):
+    face(c)
+    mouth(c, w=42, lip_u=False)
+    mouth(c, w=42, cx=CX - 28, lip_l=False, tu=13)
+    c.dashes([(CX, 112), (CX, 214)], FAINT)
+    c.arrow((CX + 66, 152), (CX + 24, 152))
+
+
+def mouth_lower_left(c):
+    face(c)
+    mouth(c, w=42, lip_l=False)
+    mouth(c, w=42, cx=CX - 28, lip_u=False, tl=16)
+    c.dashes([(CX, 112), (CX, 214)], FAINT)
+    c.arrow((CX + 66, 182), (CX + 24, 182))
+
+
+def corner_slant(c):
+    face(c)
+    mouth(c, w=44, cy=178, left=(-3, -31), right=(-3, -31), bend=3.4, tu=9, tl=12)
+    both(lambda P: c.curve([P(50, 146), P(56, 154), P(54, 166)], SOFT, 3))
+    both(lambda P: c.arrow(P(66, 172), P(66, 116)))
+
+
+def tightener(c):
+    face(c)
+    mouth(c, w=25, tu=5, tl=6, bow=1)
+    # tight skin around the lips
+    for x in (-18, -6, 6, 18):
+        c.line([(CX + x, 150), (CX + x * 1.15, 141)], SOFT, 2.6)
+        c.line([(CX + x, 184), (CX + x * 1.15, 193)], SOFT, 2.6)
+    both(lambda P: c.arrow(P(84, 168), P(38, 168)))
+
+
+def corner_suck(c):
+    face(c)
+    mouth(c, w=36, tu=12, tl=14)
+    # the corners disappear into a dark fold
+    both(lambda P: c.fill(spline([P(24, 168), P(33, 157), P(42, 168), P(33, 180)], closed=True), MOUTH))
+    both(lambda P: c.curve([P(35, 150), P(47, 168), P(35, 187)], LINE, 4))
+    both(lambda P: c.curve([P(46, 146), P(57, 168), P(46, 191)], SOFT, 3))
+    both(lambda P: c.arrow(P(88, 142), P(66, 146), P(36, 168), w=6.5, head=10))
+
+
+def nose_flare(c):
+    face(c, flare=15)
+    mouth(c, w=40)
+    c.arrow((CX - 64, 84), (CX - 104, 78), w=9, head=13, fixed=True)
+    c.arrow((CX + 64, 84), (CX + 104, 78), w=9, head=13, fixed=True)
+
+
+def follow(c, gape, jaw_dy):
+    """The calm background of the follow-the-dot steps: the app draws a dot inside the circle. The mouth opening and
+    the circle (radius 110) are both centred on (160, 160)."""
+    c.zoom = 1.25
+    face(c, jaw_dy=jaw_dy, chin=False)
+    mouth(c, w=46, cy=160, up=gape, dn=gape, tu=10, tl=13, teeth_u=9)
+    low = 160 + gape
+    tongue(c, [(CX, low - gape * .75), (CX, low), (CX, low + 14)], [18, 27, 23])
+    dim = Image.new("RGBA", c.im.size, CARD + (255,))
+    dim.putalpha(c.im.split()[3])
+    c.im = Image.blend(c.im, dim, .34)
+    c.d = ImageDraw.Draw(c.im)
+    c.zoom = 1.0
+    # 48 even dashes
+    for k in range(48):
+        a = [math.radians(k * 7.5 + d) for d in (0, 1.3, 2.6, 3.9)]
+        c.line([(160 + 110 * math.cos(v), 160 + 110 * math.sin(v)) for v in a], SOFT, 2.2)
+
+
+def tongue_follow(c):
+    follow(c, 18, 8)
+
+
+def tongue_follow_wide(c):
+    follow(c, 44, 30)
+
+
 # ---------------------------------------------------------------------------------------------- output
 
 STEPS = ["neutral", "jaw_open", "jaw_left", "jaw_right", "jaw_forward", "mouth_close", "smile", "smile_left",
@@ -655,8 +810,11 @@ STEPS = ["neutral", "jaw_open", "jaw_left", "jaw_right", "jaw_forward", "mouth_c
          "pucker", "funnel", "press", "roll_upper", "roll_lower", "shrug_upper", "shrug_lower", "upper_up",
          "lower_down", "cheek_puff", "cheek_suck", "sneer", "tongue_out", "tongue_up", "tongue_down", "tongue_left",
          "tongue_right", "tongue_roll", "tongue_curl_up", "tongue_bend_down", "tongue_squish", "tongue_flat",
-         "tongue_twist_left", "tongue_twist_right"]
-SIDE_VIEW = ("jaw_forward", "tongue_curl_up", "tongue_bend_down")
+         "tongue_twist_left", "tongue_twist_right",
+         "jaw_clench", "jaw_backward", "funnel_upper", "funnel_lower", "pucker_upper", "pucker_lower",
+         "mouth_upper_left", "mouth_upper_right", "mouth_lower_left", "mouth_lower_right", "corner_slant",
+         "tightener", "corner_suck", "nose_flare", "tongue_follow", "tongue_follow_wide"]
+SIDE_VIEW = ("jaw_forward", "jaw_backward", "tongue_curl_up", "tongue_bend_down")
 
 
 def letters():

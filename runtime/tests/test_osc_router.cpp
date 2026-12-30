@@ -773,3 +773,30 @@ TEST_CASE("osc router: the osc sink records what it sends in the monitor") {
     }
     CHECK(found);
 }
+
+TEST_CASE("osc router: the VRCFT layout uses an add-on model's shapes once they exist") {
+    const auto expr = [](const std::vector<Mapping> &maps, const std::string &name) -> std::string {
+        for (const auto &m : maps)
+            if (m.address == "{prefix}/v2/" + name)
+                return m.expr;
+        return "";
+    };
+    auto names = known_signals();
+    auto maps = layout_mappings("vrcft_v2", Group::Face, names);
+    CHECK(expr(maps, "LipFunnelUpperLeft") == "mouthFunnel");
+    CHECK(expr(maps, "MouthUpperX") == "sub(mouthRight, mouthLeft)");
+    CHECK(expr(maps, "JawZ") == "jawForward");
+    CHECK(expr(maps, "MouthTightenerLeft") == "");
+    for (const char *n : {"lipFunnelUpper", "mouthUpperLeft", "jawBackward", "mouthTightenerLeft"})
+        names.push_back(n);
+    maps = layout_mappings("vrcft_v2", Group::Face, names);
+    CHECK(expr(maps, "LipFunnelUpperLeft") == "lipFunnelUpper");
+    CHECK(expr(maps, "LipFunnelLowerLeft") == "mouthFunnel");
+    CHECK(expr(maps, "MouthUpperX") == "sub(mouthRight, mouthLeft)");   // The right side is still missing.
+    CHECK(expr(maps, "JawZ") == "sub(jawForward, jawBackward)");
+    CHECK(expr(maps, "MouthTightenerLeft") == "mouthTightenerLeft");
+    CHECK(expr(maps, "MouthTightener") == "");
+    // Plain layouts send them too, except the fixed Babble format.
+    CHECK(layout_mappings("passthrough", Group::All, names).size() == names.size());
+    CHECK(layout_mappings("baballonia", Group::All, names).size() == known_signals().size());
+}

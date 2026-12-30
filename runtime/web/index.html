@@ -195,7 +195,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
   <div class="panel" id="train-unavailable" hidden><div class="empty">Training is not available in this runtime (no face pipeline).</div></div>
   <div class="panel" id="train-prompt" hidden>
     <div class="train-views">
-      <figure id="tp-picture-box"><img id="tp-picture" alt=""><figcaption>Do this (like a mirror)</figcaption></figure>
+      <figure id="tp-picture-box"><div class="train-pic"><img id="tp-picture" alt=""><i id="tp-dot" hidden></i></div><figcaption id="tp-caption">Do this (like a mirror)</figcaption></figure>
       <figure id="tp-camera-box" hidden><img id="tp-camera" alt="Your face camera"><figcaption>Your camera</figcaption></figure>
     </div>
     <div class="train-card">
@@ -228,7 +228,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
     <h2>Personal face training <span class="spacer"></span>
       <span class="muted">set <b id="tr-session"></b></span>
     </h2>
-    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Skip a step you cannot do. Steps marked optional are left out of Record all: the two-sided step is enough for a correction, a personal model learns uneven expressions only from them. Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
+    <p class="muted" style="margin:0 0 8px">Follow the prompts (shown in the Babble tab in VR; the headset beeps at each phase: two low beeps = get ready, high beep = now, middle beep = relax). Skip a step you cannot do. Steps marked optional are left out of Record all: a correction does not need them, and an add-on model learns finer shapes from them (one-sided expressions, split lips, tight lips, clenched teeth and more). Every step is stored on its own: redo a single step or a whole group if it went wrong, then train again. Training uses the latest take of each step of the open set.</p>
     <div class="row" style="margin-bottom:8px">
       <button id="tr-all" class="primary">Record all</button>
       <button id="tr-missing">Record missing</button>
@@ -250,12 +250,13 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
       <p class="mono muted" id="tc-text" style="margin:8px 0 0"></p>
     </div>
     <div class="panel">
-      <h2>2. Personal model <span class="badge" id="tm-badge"></span></h2>
-      <p class="muted" style="margin:0 0 8px">Slow (minutes, best while you're not in VR): trains a whole face model on the open set with PyTorch on the headset. Each run is saved as a new model in the library; use it from there.</p>
+      <h2>2. Add-on model <span class="badge" id="tm-badge"></span></h2>
+      <p class="muted" style="margin:0 0 8px">Slow (up to 20 minutes, best while you're not in VR): trains a small second model on the open set with PyTorch on the headset. It runs beside the built-in model and only takes over the shapes it follows better, plus shapes the built-in model does not have. It works together with a correction. Each run is saved as a new model in the library.</p>
       <div class="row">
         <button id="tm-train" class="primary">Train model</button>
         <button id="tm-cancel">Cancel</button>
-        <button id="tm-builtin">Back to built-in</button>
+        <button id="tm-use">Use</button>
+        <button id="tm-builtin" hidden>Back to built-in</button>
       </div>
       <div class="train-bar small" style="margin-top:8px"><i id="tm-bar"></i></div>
       <p class="mono muted" id="tm-text" style="margin:6px 0 0"></p>
@@ -265,7 +266,7 @@ try { const t = localStorage.getItem('babble.theme'); if (t) document.documentEl
     <h2>Model library <span class="spacer"></span>
       <label class="check"><input type="checkbox" id="tl-thisset"> only from the open set</label>
     </h2>
-    <p class="muted" style="margin:0 0 8px">Every trained correction and personal model is kept here. Use one to switch to it; trained models are never overwritten.</p>
+    <p class="muted" style="margin:0 0 8px">Every trained correction and add-on model is kept here. Use one to switch to it; trained models are never overwritten.</p>
     <div class="tablewrap"><table class="train-models">
       <thead><tr><th>Name</th><th>Kind</th><th>From set</th><th>Trained</th><th>Result</th><th></th></tr></thead>
       <tbody id="tl-rows"></tbody>

@@ -517,7 +517,7 @@ int main(int argc, char **argv) {
     // Personal face training: records the face camera while it prompts the user (see train/trainer.h).
     std::unique_ptr<train::Trainer> trainer;
     // The face model that runs now ("builtin:<file>" or "custom:<file>"), for the trainer; set once the pipelines exist.
-    std::function<std::string()> face_model_id;
+    std::function<std::string()> face_model_id, face_addon;
     if (const json tcfg = cfg.value("training", json::object());
         tcfg.value("enabled", true) && section(cfg, "pipelines").contains("face")) {
         train::TrainerDeps td;
@@ -532,6 +532,7 @@ int main(int argc, char **argv) {
         td.models_dir = paths::config_dir() / "models";
         td.speak = tcfg.value("speak", true);
         td.base_model = [&face_model_id] { return face_model_id ? face_model_id() : std::string(); };
+        td.addon_model = [&face_addon] { return face_addon ? face_addon() : std::string(); };
         trainer = std::make_unique<train::Trainer>(std::move(td));
         std::string err;
         if (!trainer->open_set("", &err))
@@ -562,13 +563,18 @@ int main(int argc, char **argv) {
             LOG.error("pipeline %s: not started", it.key().c_str());
     }
     for (auto &p : pipelines)
-        if (p->name() == "face")
+        if (p->name() == "face") {
+            face_addon = [fp = p.get()] {
+                const json info = fp->info();
+                return info.is_object() ? info.value("addon_model", "") : std::string();
+            };
             face_model_id = [fp = p.get()] {
                 const json info = fp->info();
                 if (!info.is_object() || !info.contains("model"))
                     return std::string();
                 return info.value("active", "builtin") + ":" + info.value("model", "");
             };
+        }
 
     struct SourceEntry {
         std::string name;
@@ -1141,16 +1147,30 @@ int main(int argc, char **argv) {
         };
         const auto use_personal = [&](const std::string &id) {
             if (id.empty()) {
-                err = "train a personal model from this set first";
+                err = "this set has no full model";
                 return false;
             }
-            auto name = trainer->install_personal(id, &err);
+            auto name = trainer->install_model(id, &err);
             if (!name)
                 return false;
-            // Corrections are for the built-in model only.
+            // Corrections and add-ons are for the built-in model only.
             set_correction(std::nullopt);
+            apply_setting("/pipelines/face/addon_model", "", origin);
             apply_setting("/pipelines/face/custom_model", *name, origin);
             apply_setting("/pipelines/face/model_source", "custom", origin);
+            return true;
+        };
+        // An add-on runs beside the built-in model, with or without a correction.
+        const auto use_addon = [&](const std::string &id) {
+            if (id.empty()) {
+                err = "train an add-on model from this set first";
+                return false;
+            }
+            auto name = trainer->install_model(id, &err);
+            if (!name)
+                return false;
+            apply_setting("/pipelines/face/model_source", "builtin", origin);
+            apply_setting("/pipelines/face/addon_model", *name, origin);
             return true;
         };
         bool ok = true;
@@ -1190,16 +1210,20 @@ int main(int argc, char **argv) {
             ok = trainer->train_cnn(0, &err);
         } else if (verb == "cancel_model") {
             trainer->cancel_cnn();
-        } else if (verb == "use_model") {   // A library model by id, or the open set's newest personal model.
+        } else if (verb == "use_model") {   // A library model by id, or the open set's newest add-on.
             const auto m = arg.empty() ? std::nullopt : trainer->model(arg);
             if (!arg.empty() && !m) {
                 ok = false;
                 err = "no model " + arg + " in the library";
             } else if (m && m->kind == "correction") {
                 ok = use_correction(arg);
+            } else if (m && m->kind == "personal") {
+                ok = use_personal(arg);
             } else {
-                ok = use_personal(arg.empty() ? trainer->latest_model("personal") : arg);
+                ok = use_addon(arg.empty() ? trainer->latest_model("addon") : arg);
             }
+        } else if (verb == "remove_addon") {
+            apply_setting("/pipelines/face/addon_model", "", origin);
         } else if (verb == "use_builtin_model") {
             apply_setting("/pipelines/face/model_source", "builtin", origin);
         } else if (verb == "rename_model") {   // rename_model:<id>:<name>
@@ -1208,6 +1232,8 @@ int main(int argc, char **argv) {
         } else if (verb == "delete_model") {
             if (remap_stage.profile().correction.enabled && remap_stage.profile().correction.model == arg)
                 set_correction(std::nullopt);
+            if (!arg.empty() && trainer->status().active_addon == arg)
+                apply_setting("/pipelines/face/addon_model", "", origin);
             ok = trainer->delete_model(arg, &err);
         } else {
             ok = false;
@@ -1363,8 +1389,11 @@ int main(int argc, char **argv) {
             train_action(a, Origin::Web);
         if (trainer) {
             trainer->tick(mono_ns());
-            // Corrections are for the built-in model only: switching to a personal model (from any page) turns the
-            // correction off.
+            // Corrections and add-ons are for the built-in model only: switching to a personal model (from any page)
+            // turns them off.
+            if (cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) == "custom" &&
+                !cfg.value(json::json_pointer("/pipelines/face/addon_model"), std::string()).empty())
+                apply_setting("/pipelines/face/addon_model", "", Origin::Web);
             if (remap_stage.profile().correction.enabled &&
                 cfg.value(json::json_pointer("/pipelines/face/model_source"), std::string("builtin")) == "custom") {
                 remap::Profile p = remap_stage.profile();
@@ -2023,6 +2052,12 @@ int main(int argc, char **argv) {
                 tv.cnn_unavailable = ts.cnn_unavailable;
                 tv.cnn_text = ts.cnn_text;
                 tv.cnn_model = ts.cnn_model;
+                tv.cnn_active = !ts.active_addon.empty();
+                if (ts.dot) {
+                    tv.dot = true;
+                    tv.dot_x = std::round(ts.dot->x * 50) / 50;
+                    tv.dot_y = std::round(ts.dot->y * 50) / 50;
+                }
                 tv.cnn_progress = ts.cnn_progress;
                 tv.message = ts.message;
             }

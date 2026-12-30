@@ -26,7 +26,10 @@ using json = nlohmann::json;
 
 namespace {
 
-constexpr char kMagic[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '1'};
+constexpr char kMagic1[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '1'};   // Older takes, see trainer.h.
+constexpr char kMagic[8] = {'B', 'B', 'L', 'T', 'R', 'N', '0', '2'};
+constexpr double kDotLagS = 0.3;   // How long the tongue is behind the dot.
+static_assert(face::kShapes.size() == kShapeCount && kShapeCount + face::kExtraShapes.size() == kLabelCount);
 constexpr uint64_t kFramesTimeoutNs = 1'000'000'000ull;
 
 // TrainerDeps::base_model of the built-in face model ("builtin:<file>"); "" (not known) counts as built-in.
@@ -38,6 +41,9 @@ size_t shape_index(const std::string &name) {
     for (size_t i = 0; i < face::kShapes.size(); i++)
         if (name == face::kShapes[i])
             return i;
+    for (size_t i = 0; i < face::kExtraShapes.size(); i++)
+        if (name == face::kExtraShapes[i].name)
+            return kShapeCount + i;
     return SIZE_MAX;
 }
 
@@ -73,8 +79,23 @@ json read_object(const fs::path &p) {
     return j.is_object() ? j : json::object();
 }
 
-// The fields of one sample after the uint64 time.
-constexpr size_t kLabelBytes = kShapeCount * sizeof(float);
+json label_names() {
+    json j = json::array();
+    for (const char *s : face::kShapes)
+        j.push_back(s);
+    for (const auto &e : face::kExtraShapes)
+        j.push_back(e.name);
+    return j;
+}
+
+// {extra shape: its base shape}, for the trainer script.
+json extra_bases() {
+    json j = json::object();
+    for (const auto &e : face::kExtraShapes)
+        if (*e.base)
+            j[e.name] = e.base;
+    return j;
+}
 
 }
 
@@ -150,12 +171,48 @@ Routine default_routine() {
          {{"tongueOut", 1}, {"tongueTwistLeft", 1}, {"jawOpen", 0.3f}});
     step("tongue_twist_right", "Tongue", "Tongue twist right", "Turn the top of your tongue to the right, or skip it",
          {{"tongueOut", 1}, {"tongueTwistRight", 1}, {"jawOpen", 0.3f}});
+    // The dot covers every direction and all mixes of them, which the fixed steps do not.
+    step("tongue_follow", "Tongue", "Follow the dot", "Stick your tongue out and follow the dot with its tip",
+         {{"tongueOut", 1}, {"tongueUp", 1}, {"tongueDown", 1}, {"tongueLeft", 1}, {"tongueRight", 1}, {"jawOpen", 0.3f}},
+         24.0);
+    r.steps.back().path = "dot";
+    extra("tongue_follow_wide", "Tongue", "Follow the dot, jaw open", "Open your jaw wide and follow the dot with your tongue tip",
+          {{"tongueOut", 1}, {"tongueUp", 1}, {"tongueDown", 1}, {"tongueLeft", 1}, {"tongueRight", 1}, {"jawOpen", 0.8f}});
+    r.steps.back().path = "dot_wide";
+    r.steps.back().hold_s = 24.0;
+    // Shapes that the built-in model does not have, for an add-on model. A split shape also is half of its base shape.
+    const char *more = "More shapes";
+    extra("funnel_upper", more, "Funnel upper lip", "Curl only your upper lip out, like a trumpet",
+          {{"lipFunnelUpper", 1}, {"lipFunnelLower", 0}, {"mouthFunnel", 0.5f}});
+    extra("funnel_lower", more, "Funnel lower lip", "Curl only your lower lip out, like a trumpet",
+          {{"lipFunnelLower", 1}, {"lipFunnelUpper", 0}, {"mouthFunnel", 0.5f}});
+    extra("pucker_upper", more, "Pucker upper lip", "Push only your upper lip forward, like half a kiss",
+          {{"lipPuckerUpper", 1}, {"lipPuckerLower", 0}, {"mouthPucker", 0.5f}});
+    extra("pucker_lower", more, "Pucker lower lip", "Push only your lower lip forward, like half a kiss",
+          {{"lipPuckerLower", 1}, {"lipPuckerUpper", 0}, {"mouthPucker", 0.5f}});
+    extra("mouth_upper_left", more, "Upper lip left", "Move only your upper lip to the left",
+          {{"mouthUpperLeft", 1}, {"mouthLowerLeft", 0}, {"mouthLeft", 0.5f}});
+    extra("mouth_upper_right", more, "Upper lip right", "Move only your upper lip to the right",
+          {{"mouthUpperRight", 1}, {"mouthLowerRight", 0}, {"mouthRight", 0.5f}});
+    extra("mouth_lower_left", more, "Lower lip left", "Move only your lower lip to the left",
+          {{"mouthLowerLeft", 1}, {"mouthUpperLeft", 0}, {"mouthLeft", 0.5f}});
+    extra("mouth_lower_right", more, "Lower lip right", "Move only your lower lip to the right",
+          {{"mouthLowerRight", 1}, {"mouthUpperRight", 0}, {"mouthRight", 0.5f}});
+    extra("corner_slant", more, "Corners up", "Pull your mouth corners sharply up, not out, like a smirk",
+          {{"mouthCornerSlantLeft", 1}, {"mouthCornerSlantRight", 1}});
+    extra("tightener", more, "Tight lips", "Make your lips narrow and tight, without pressing them together",
+          {{"mouthTightenerLeft", 1}, {"mouthTightenerRight", 1}});
+    extra("corner_suck", more, "Suck in corners", "Suck both corners of your mouth in between your teeth",
+          {{"lipSuckCornerLeft", 1}, {"lipSuckCornerRight", 1}});
+    extra("jaw_backward", more, "Jaw back", "Pull your jaw back", {{"jawBackward", 1}});
+    extra("jaw_clench", more, "Clench teeth", "Bite your teeth together hard", {{"jawClench", 1}});
+    extra("nose_flare", more, "Flare nostrils", "Make your nostrils wide", {{"nasalDilationLeft", 1}, {"nasalDilationRight", 1}});
     return r;
 }
 
 json to_json(const Routine &r) {
     json steps = json::array();
-    for (const auto &s : r.steps)
+    for (const auto &s : r.steps) {
         steps.push_back({{"id", s.id},
                          {"label", s.label},
                          {"instruction", s.instruction},
@@ -163,6 +220,9 @@ json to_json(const Routine &r) {
                          {"hold_s", s.hold_s},
                          {"group", s.group},
                          {"optional", s.optional}});
+        if (!s.path.empty())
+            steps.back()["path"] = s.path;
+    }
     return {{"name", r.name}, {"prep_s", r.prep_s}, {"relax_s", r.relax_s}, {"ramp_s", r.ramp_s},
             {"release_s", r.release_s}, {"steps", steps}};
 }
@@ -191,6 +251,9 @@ std::optional<Routine> routine_from_json(const json &j, std::string *error) {
             st.hold_s = s.value("hold_s", 2.0);
             st.group = s.value("group", "Other");
             st.optional = s.value("optional", false);
+            st.path = s.value("path", "");
+            if (!st.path.empty() && st.path != "dot" && st.path != "dot_wide")
+                return fail("routine step " + st.id + ": unknown path " + st.path);
             const json targets = s.value("targets", json::object());   // Named: items() would dangle on a temporary.
             for (const auto &[k, v] : targets.items()) {
                 if (shape_index(k) == SIZE_MAX)
@@ -227,6 +290,45 @@ std::optional<float> step_label(const Routine &r, const Step &s, double t) {
     return std::nullopt;
 }
 
+std::optional<Dot> dot_at(const Routine &r, const Step &s, double t) {
+    if (s.path.empty())
+        return std::nullopt;
+    const double h = t - r.relax_s - r.ramp_s;
+    if (h <= 0 || h >= s.hold_s)
+        return Dot{};
+    // A Lissajous curve: it starts and ends at the centre, and crosses the circle in every direction.
+    const double w = 2 * M_PI * h / s.hold_s;
+    double x = std::sin(3 * w), y = std::sin(2 * w);
+    if (s.path == "dot_wide")
+        std::swap(x, y);
+    const double len = std::max(1.0, std::hypot(x, y));
+    return Dot{float(x / len), float(y / len)};
+}
+
+void step_values(const Routine &r, const Step &s, double t, float *out) {
+    std::fill_n(out, kLabelCount, 0.0f);
+    const float label = step_label(r, s, t).value_or(0.0f);
+    const auto dot = dot_at(r, s, t - kDotLagS);
+    for (const auto &[shape, v] : s.targets) {
+        const size_t i = shape_index(shape);
+        if (i >= kLabelCount)
+            continue;
+        float k = 1;
+        if (dot && shape == "tongueLeft")
+            k = std::max(0.0f, -dot->x);
+        else if (dot && shape == "tongueRight")
+            k = std::max(0.0f, dot->x);
+        else if (dot && shape == "tongueUp")
+            k = std::max(0.0f, dot->y);
+        else if (dot && shape == "tongueDown")
+            k = std::max(0.0f, -dot->y);
+        out[i] = label * v * k;
+    }
+    for (size_t e = 0; e < face::kExtraShapes.size(); e++)
+        if (const auto &x = face::kExtraShapes[e]; *x.base && !s.targets.count(x.name))
+            out[kShapeCount + e] = out[shape_index(x.base)];
+}
+
 const char *to_string(Status::Phase p) {
     switch (p) {
     case Status::Phase::Prep: return "prep";
@@ -259,6 +361,7 @@ json to_json(const Status &s) {
             j["error_after"] = m.error_after;
         } else {
             j["val_loss"] = m.val_loss;
+            j["shapes"] = m.shapes;
         }
         models.push_back(std::move(j));
     }
@@ -271,6 +374,7 @@ json to_json(const Status &s) {
             {"instruction", s.instruction},
             {"phase_left_s", s.phase_left_s},
             {"label", s.label},
+            {"dot", s.dot ? json{{"x", s.dot->x}, {"y", s.dot->y}} : json()},
             {"queue_pos", s.queue_pos},
             {"queue_len", s.queue_len},
             {"frames_ok", s.frames_ok},
@@ -282,6 +386,7 @@ json to_json(const Status &s) {
             {"correction_error", s.correction_error},
             {"active_correction", s.active_correction},
             {"active_personal", s.active_personal},
+            {"active_addon", s.active_addon},
             {"cnn_available", s.cnn_available},
             {"cnn_unavailable", s.cnn_unavailable},
             {"cnn_running", s.cnn_running},
@@ -336,6 +441,8 @@ struct Trainer::Impl {
     std::vector<std::string> cnn_steps;
     uint64_t cnn_frames = 0;
     float cnn_val_loss = 0;
+    std::vector<std::string> cnn_shapes;   // What the trainer kept.
+    std::string addon_now;          // TrainerDeps::addon_model.
     std::string cnn_out_buf;
     float cnn_progress = 0;
     std::string cnn_text;
@@ -421,13 +528,11 @@ struct Trainer::Impl {
     bool write_set(const fs::path &dir, const std::string &name, const Routine &r) const {
         std::error_code ec;
         fs::create_directories(dir, ec);
-        json shapes = json::array();
-        for (const char *s : face::kShapes)
-            shapes.push_back(s);
         const json session = {{"name", name},
+                              {"extra_base", extra_bases()},
                               {"created", double(time(nullptr))},
                               {"routine", to_json(r)},
-                              {"shapes", shapes},
+                              {"shapes", label_names()},
                               {"image", {{"width", kImageSize}, {"height", kImageSize}}}};
         return !ec && write_text(dir / "session.json", session.dump(2));
     }
@@ -495,9 +600,12 @@ struct Trainer::Impl {
                 }
                 *routine = std::move(*r);
             }
-        if (const json now = to_json(*routine); !j.contains("routine") || j["routine"] != now) {
-            json updated = j;
-            updated["routine"] = now;
+        json updated = j;
+        updated["routine"] = to_json(*routine);
+        updated["shapes"] = label_names();
+        updated["extra_base"] = extra_bases();
+        updated["image"] = {{"width", kImageSize}, {"height", kImageSize}};
+        if (updated != j) {
             if (!write_text(dir / "session.json", updated.dump(2)))
                 LOG.warn("training: cannot update the routine of the set %s", name.c_str());
         }
@@ -529,7 +637,7 @@ struct Trainer::Impl {
         localtime_r(&t, &tm);
         char buf[32];
         strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &tm);
-        return set_name + " " + (kind == "correction" ? "correction" : "personal model") + " " + buf;
+        return set_name + " " + (kind == "addon" ? "add-on" : kind == "personal" ? "personal model" : kind) + " " + buf;
     }
 
     static ModelInfo model_from_json(const json &j) {
@@ -545,6 +653,7 @@ struct Trainer::Impl {
         m.error_before = j.value("error_before", 0.0f);
         m.error_after = j.value("error_after", 0.0f);
         m.val_loss = j.value("val_loss", 0.0f);
+        m.shapes = j.value("shapes", std::vector<std::string>{});
         return m;
     }
     static json model_to_json(const ModelInfo &m) {
@@ -556,6 +665,7 @@ struct Trainer::Impl {
             j["error_after"] = m.error_after;
         } else {
             j["val_loss"] = m.val_loss;
+            j["shapes"] = m.shapes;
         }
         return j;
     }
@@ -581,7 +691,7 @@ struct Trainer::Impl {
             ModelInfo m = model_from_json(j);
             m.id = it->path().filename().string();   // The folder is the truth.
             if (m.kind == "correction" ? fs::exists(it->path() / "correction.json")
-                                       : m.kind == "personal" && fs::exists(it->path() / "personal.onnx"))
+                                       : (m.kind == "personal" || m.kind == "addon") && fs::exists(it->path() / "personal.onnx"))
                 models_cache.push_back(std::move(m));
         }
         std::sort(models_cache.begin(), models_cache.end(), [](const ModelInfo &x, const ModelInfo &y) {
@@ -596,12 +706,12 @@ struct Trainer::Impl {
         return nullptr;
     }
 
-    std::string active_personal() const {
-        const std::string prefix = "custom:personal-";
-        if (base_now.rfind(prefix, 0) != 0 || base_now.size() < prefix.size() + 5 ||
-            base_now.compare(base_now.size() - 5, 5, ".onnx") != 0)
+    // The library id in the name of an installed model file: <prefix><id>.onnx.
+    std::string installed_id(const std::string &file, const std::string &prefix) const {
+        if (file.rfind(prefix, 0) != 0 || file.size() < prefix.size() + 5 ||
+            file.compare(file.size() - 5, 5, ".onnx") != 0)
             return "";
-        const std::string id = base_now.substr(prefix.size(), base_now.size() - prefix.size() - 5);
+        const std::string id = file.substr(prefix.size(), file.size() - prefix.size() - 5);
         return find_model(id) ? id : "";
     }
 
@@ -702,7 +812,7 @@ struct Trainer::Impl {
         spoken = Status::Phase::Idle;
         corr.clear();
         for (const auto &[shape, v] : step->targets)
-            if (v != 0)
+            if (v != 0 && shape_index(shape) < kShapeCount)   // The built-in model does not have the extra shapes.
                 corr.push_back({shape_index(shape)});
         // The base outputs: the face shapes in the raw state.
         base_index.assign(kShapeCount, -1);
@@ -722,14 +832,14 @@ struct Trainer::Impl {
             queue.clear();
             return;
         }
-        const uint32_t wh[2] = {uint32_t(kImageSize), uint32_t(kImageSize)};
+        const uint32_t head[4] = {uint32_t(kImageSize), uint32_t(kImageSize), uint32_t(kLabelCount), uint32_t(kShapeCount)};
         fwrite(kMagic, 1, sizeof(kMagic), file);
-        fwrite(wh, sizeof(uint32_t), 2, file);
+        fwrite(head, sizeof(uint32_t), 4, file);
     }
 
     float take_quality() const {
         if (corr.empty())
-            return 1.0f;   // Neutral: nothing to follow.
+            return 1.0f;   // Neutral or only extra shapes: nothing to follow.
         double q = 0;
         for (const auto &c : corr) {
             const double vx = c.n * c.sxx - c.sx * c.sx, vy = c.n * c.syy - c.sy * c.sy;
@@ -805,14 +915,15 @@ struct Trainer::Impl {
         return Status::Phase::Release;
     }
 
-    // Ends a personal model run: on success it joins the library, else its folder goes.
+    // Ends an add-on model run: on success it joins the library, else its folder goes.
     void end_cnn(bool ok) {
         const fs::path dir = library_dir() / cnn_id;
         std::error_code ec;
         if (ok && fs::exists(dir / "personal.onnx") && fs::exists(dir / "personal.json")) {
-            ModelInfo m{cnn_id, unique_model_name(default_model_name(cnn_set, "personal")), "personal", cnn_set, double(time(nullptr)),
+            ModelInfo m{cnn_id, unique_model_name(default_model_name(cnn_set, "addon")), "addon", cnn_set, double(time(nullptr)),
                         cnn_steps, cnn_frames};
             m.val_loss = cnn_val_loss;
+            m.shapes = cnn_shapes;
             save_model(m);
             refresh_library();
         } else {
@@ -1171,12 +1282,8 @@ void Trainer::offer_frames(const std::string &source, const StereoFrame &frames)
     if (!label)
         return;   // tick() finishes the take.
     // The label vector.
-    float labels[kShapeCount] = {};
-    for (const auto &[shape, v] : im.step->targets) {
-        const size_t i = shape_index(shape);
-        if (i < kShapeCount)
-            labels[i] = *label * v;
-    }
+    float labels[kLabelCount];
+    step_values(routine_, *im.step, t, labels);
     // The base model's current outputs.
     float base[kShapeCount];
     if (im.deps.raw)
@@ -1202,7 +1309,7 @@ void Trainer::offer_frames(const std::string &source, const StereoFrame &frames)
                        img::Mut{im.image.data(), uint32_t(kImageSize), uint32_t(kImageSize), uint32_t(kImageSize)});
     const uint64_t t_ns = now;
     fwrite(&t_ns, sizeof(t_ns), 1, im.file);
-    fwrite(labels, sizeof(float), kShapeCount, im.file);
+    fwrite(labels, sizeof(float), kLabelCount, im.file);
     fwrite(base, sizeof(float), kShapeCount, im.file);
     fwrite(im.image.data(), 1, im.image.size(), im.file);
     im.samples++;
@@ -1210,11 +1317,13 @@ void Trainer::offer_frames(const std::string &source, const StereoFrame &frames)
 
 void Trainer::tick(uint64_t now) {
     const std::string base = impl_->deps.base_model ? impl_->deps.base_model() : std::string();
+    const std::string addon = impl_->deps.addon_model ? impl_->deps.addon_model() : std::string();
     std::string say;
     {
         std::lock_guard lock(impl_->mu);
         Impl &im = *impl_;
         im.base_now = base;
+        im.addon_now = addon;
         if (im.step) {
             const double t = double(now - im.step_start_ns) * 1e-9;
             if (t >= routine_.prep_s + routine_.step_duration(*im.step)) {
@@ -1256,7 +1365,8 @@ void Trainer::tick(uint64_t now) {
                 } else if (ev == "done") {
                     im.cnn_progress = 1;
                     im.cnn_val_loss = j.value("val_loss", 0.0f);
-                    im.cnn_text = "done, val loss " + std::to_string(im.cnn_val_loss).substr(0, 6);
+                    im.cnn_shapes = j.value("outputs", std::vector<std::string>{});
+                    im.cnn_text = std::to_string(im.cnn_shapes.size()) + (im.cnn_shapes.size() == 1 ? " shape" : " shapes");
                 } else if (ev == "error") {
                     im.message = "Model training failed: " + j.value("message", std::string("?"));
                 }
@@ -1265,8 +1375,8 @@ void Trainer::tick(uint64_t now) {
                 const auto code = im.cnn->exit_code();
                 const bool ok = code && *code == 0;
                 if (ok) {
-                    im.message = "Personal model trained and saved to the library; choose Use to run it";
-                    LOG.info("training: personal model %s trained (%s)", im.cnn_id.c_str(), im.cnn_text.c_str());
+                    im.message = "Add-on model trained and saved to the library; turn it on to use it";
+                    LOG.info("training: add-on model %s trained (%s)", im.cnn_id.c_str(), im.cnn_text.c_str());
                 } else if (im.message.find("failed") == std::string::npos) {
                     im.message = "Model training stopped" +
                                  (code ? " (exit " + std::to_string(*code) + ")" : std::string(" (signal)"));
@@ -1292,6 +1402,7 @@ Status Trainer::status() const {
         s.step_id = im.step->id;
         s.step_label = im.step->label;
         s.instruction = im.step->instruction;
+        s.dot = dot_at(routine_, *im.step, double(now - im.step_start_ns) * 1e-9 - routine_.prep_s);
         s.queue_pos = im.queue_pos + 1;
         s.queue_len = im.queue.size();
         s.frames_ok = now - im.last_frame_ns < kFramesTimeoutNs || s.phase == Status::Phase::Prep;
@@ -1302,10 +1413,12 @@ Status Trainer::status() const {
     }
     s.sets = im.sets_cache;
     s.active_correction = im.correction_on && im.find_model(im.correction_model) ? im.correction_model : "";
-    s.active_personal = im.active_personal();
+    s.active_personal = im.installed_id(im.base_now, "custom:personal-");
+    s.active_addon = im.installed_id(im.addon_now, "addon-");
     s.models = im.models_cache;
     for (auto &m : s.models) {
-        m.active = m.id == (m.kind == "correction" ? s.active_correction : s.active_personal);
+        m.active = m.id == (m.kind == "correction" ? s.active_correction : m.kind == "addon" ? s.active_addon
+                                                                                        : s.active_personal);
     }
     const std::string corr = im.latest("correction");
     s.correction_ready = !corr.empty();
@@ -1322,7 +1435,7 @@ Status Trainer::status() const {
     s.cnn_running = im.cnn != nullptr;
     s.cnn_progress = im.cnn_progress;
     s.cnn_text = im.cnn_text;
-    s.cnn_model = im.latest("personal");
+    s.cnn_model = im.latest("addon");
     s.message = im.message;
     return s;
 }
@@ -1430,16 +1543,19 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
         if (!f)
             continue;
         char magic[8];
-        uint32_t wh[2];
-        if (fread(magic, 1, 8, f) != 8 || memcmp(magic, kMagic, 8) != 0 || fread(wh, 4, 2, f) != 2) {
+        uint32_t wh[2], counts[2] = {uint32_t(kShapeCount), uint32_t(kShapeCount)};   // Labels, base values.
+        if (fread(magic, 1, 8, f) != 8 || fread(wh, 4, 2, f) != 2 ||
+            (memcmp(magic, kMagic1, 8) != 0 && (memcmp(magic, kMagic, 8) != 0 || fread(counts, 4, 2, f) != 2)) ||
+            counts[0] < kShapeCount || counts[0] > 1024 || counts[1] != kShapeCount) {
             fclose(f);
             continue;
         }
         const size_t img = size_t(wh[0]) * wh[1];
         steps_used.push_back(st->id);
         uint64_t t;
-        float lab[kShapeCount], base[kShapeCount];
-        while (fread(&t, 8, 1, f) == 1 && fread(lab, 4, kShapeCount, f) == kShapeCount &&
+        std::vector<float> lab(counts[0]);
+        float base[kShapeCount];
+        while (fread(&t, 8, 1, f) == 1 && fread(lab.data(), 4, lab.size(), f) == lab.size() &&
                fread(base, 4, kShapeCount, f) == kShapeCount && fseek(f, long(img), SEEK_CUR) == 0) {
             if (!std::all_of(base, base + kShapeCount, [](float v) { return std::isfinite(v); }))
                 continue;
@@ -1484,6 +1600,8 @@ std::optional<Trainer::Trained> Trainer::train_correction(std::string *error) {
         const char *left = face::kShapes[l], *right = face::kShapes[r];
         return std::all_of(used.begin(), used.end(), [&](const Step *s) {
             const auto a = s->targets.find(left), b = s->targets.find(right);
+            if (!s->path.empty() && (a != s->targets.end() || b != s->targets.end()))
+                return false;   // The dot moves to each side on its own.
             return (a == s->targets.end() ? 0.0f : a->second) == (b == s->targets.end() ? 0.0f : b->second);
         });
     };
@@ -1589,12 +1707,12 @@ bool Trainer::train_cnn(int epochs, std::string *error) {
             recorded.push_back(s.id);
     if (recorded.empty())
         return fail("record some steps first");
-    const std::string id = im.new_model_id("p");
+    const std::string id = im.new_model_id("a");
     const fs::path out = im.library_dir() / id;
     std::error_code ec;
     fs::create_directories(out, ec);
     std::vector<std::string> argv = {"nice", "-n", "15", im.deps.python, im.deps.script.string(),
-                                     "--session", im.set_dir.string(), "--out", out.string(), "--threads", "4"};
+                                     "--addon", "--session", im.set_dir.string(), "--out", out.string(), "--threads", "4"};
     if (epochs > 0) {
         argv.push_back("--epochs");
         argv.push_back(std::to_string(epochs));
@@ -1614,10 +1732,11 @@ bool Trainer::train_cnn(int epochs, std::string *error) {
     im.cnn_steps = std::move(recorded);
     im.cnn_frames = 0;
     im.cnn_val_loss = 0;
+    im.cnn_shapes.clear();
     im.cnn_out_buf.clear();
     im.cnn_progress = 0;
     im.cnn_text = "starting";
-    im.message = "Training a personal model from " + im.set + "; this takes a few minutes";
+    im.message = "Training an add-on model from " + im.set + "; this can take 20 minutes";
     LOG.info("training: started %s for %s from set %s", im.deps.script.c_str(), id.c_str(), im.set.c_str());
     return true;
 }
@@ -1666,26 +1785,26 @@ std::optional<json> Trainer::load_correction(const std::string &id, std::string 
     return j;
 }
 
-std::optional<std::string> Trainer::install_personal(const std::string &id, std::string *error) {
+std::optional<std::string> Trainer::install_model(const std::string &id, std::string *error) {
     std::lock_guard lock(impl_->mu);
     Impl &im = *impl_;
     const ModelInfo *m = im.find_model(id);
     const fs::path src = im.library_dir() / id / "personal.onnx", desc = im.library_dir() / id / "personal.json";
-    if (!m || m->kind != "personal" || !fs::exists(src) || !fs::exists(desc)) {
-        fail_with(error, "no personal model " + id + " in the library");
+    if (!m || (m->kind != "personal" && m->kind != "addon") || !fs::exists(src) || !fs::exists(desc)) {
+        fail_with(error, "no such model " + id + " in the library");
         return std::nullopt;
     }
-    const std::string name = "personal-" + id + ".onnx";
+    const std::string stem = m->kind + "-" + id, name = stem + ".onnx";
     std::error_code ec;
     fs::create_directories(im.deps.models_dir, ec);
     fs::copy_file(src, im.deps.models_dir / name, fs::copy_options::overwrite_existing, ec);
     if (!ec)
-        fs::copy_file(desc, im.deps.models_dir / ("personal-" + id + ".json"), fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(desc, im.deps.models_dir / (stem + ".json"), fs::copy_options::overwrite_existing, ec);
     if (ec) {
         fail_with(error, "cannot copy the model: " + ec.message());
         return std::nullopt;
     }
-    im.message = "Running the personal model " + m->name;
+    im.message = (m->kind == "addon" ? "Using the add-on model " : "Running the personal model ") + m->name;
     return name;
 }
 
@@ -1721,11 +1840,12 @@ bool Trainer::delete_model(const std::string &id, std::string *error) {
         return false;
     }
     const std::string name = m->name;
-    // The installed copy of a personal model goes too, unless it runs now.
-    if (m->kind == "personal" && im.active_personal() != id) {
+    // The installed copy of an add-on or personal model goes too, unless it runs now.
+    if (m->kind != "correction" && im.installed_id(im.base_now, "custom:personal-") != id &&
+        im.installed_id(im.addon_now, "addon-") != id) {
         std::error_code ec;
-        fs::remove(im.deps.models_dir / ("personal-" + id + ".onnx"), ec);
-        fs::remove(im.deps.models_dir / ("personal-" + id + ".json"), ec);
+        fs::remove(im.deps.models_dir / (m->kind + "-" + id + ".onnx"), ec);
+        fs::remove(im.deps.models_dir / (m->kind + "-" + id + ".json"), ec);
     }
     std::error_code ec;
     fs::remove_all(im.library_dir() / id, ec);

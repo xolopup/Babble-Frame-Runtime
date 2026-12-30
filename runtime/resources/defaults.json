@@ -214,6 +214,7 @@
       "model": "face_mono_224_fp16.pte",
       "model_source": "builtin",
       "custom_model": "",
+      "addon_model": "",
       "custom": {},
       "roi": [],
       "gain": 1.0,

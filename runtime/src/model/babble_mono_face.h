@@ -28,6 +28,10 @@ inline constexpr OneEuroParams kOneEuro{0.5, 3.0, 1.0};
 // relative to <config dir>/models or absolute), "custom" (an optional inline ModelSpec that overrides the one in the
 // <model>.json file next to the model). "model_source" and "custom_model" are live settings: the model is swapped on
 // the pipeline thread before the next frame, and a model that fails to load leaves the current one running.
+//
+// "addon_model" (live too, "" = none) is a second, small model that runs on the same frames after the main one, for the
+// shapes that it does better or that the main model does not have (see face::kAddonPrefix). It never stops the main
+// model: if it fails to load or run, the main model's values are used.
 class BabbleMonoFace : public PipelineBase {
 public:
     BabbleMonoFace(const nlohmann::json &cfg, PipelineDeps deps);
@@ -44,7 +48,12 @@ public:
 
 private:
     struct Model;
-    std::unique_ptr<Model> load_model(bool custom, const std::string &custom_path, std::string *error);
+    enum class Kind { Builtin, Custom, Addon };
+    std::unique_ptr<Model> load_model(Kind kind, const std::string &custom_path, std::string *error);
+    void prepare(const Frame &f, const Model &m, float *input);
+    // Runs a model on a frame: its calibrated values are in m.values afterwards. False if it could not run.
+    bool run_model(Model &m, const Frame &f, uint64_t capture_ns);
+    void apply_addon();
     void process(const StereoFrame &frames) override;
     std::vector<std::pair<SignalId, Signal>> neutral(uint64_t now_ns) const override;
     void reset_session() override { reset_pending_ = true; }
@@ -57,11 +66,10 @@ private:
     float gain_ = 1.0f;
     int quarter_turns_ = 0;
     bool flip_h_ = false, flip_v_ = false;
-    std::unique_ptr<Model> model_;
+    std::unique_ptr<Model> model_, addon_;
     std::vector<SignalId> retired_;   // Signals of an earlier model that the current one does not write.
 
     std::vector<uint8_t> tmp_a_, tmp_b_, small_;
-    uint64_t last_capture_ns_ = 0;
     std::atomic<bool> reset_pending_{false};
 
     // Model switching and status, shared with the main thread.
@@ -72,6 +80,7 @@ private:
     };
     std::optional<Request> pending_;
     std::atomic<bool> has_pending_{false};
+    std::optional<std::string> pending_addon_;
     bool custom_ = false;
     std::string custom_path_;
     nlohmann::json info_;

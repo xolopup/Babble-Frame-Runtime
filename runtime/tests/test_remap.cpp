@@ -804,3 +804,63 @@ TEST_CASE("remap RemapStage maps raw updates into the mapped state") {
     stage.stop();
     stage.stop();   // A second stop is harmless.
 }
+
+TEST_CASE("remap puts the add-on model's shapes in place of the built-in ones, and split shapes follow their base") {
+    // Raw signals: jawOpen and mouthFunnel are built-in, the add-on gives jawOpen, lipFunnelUpper and jawClench.
+    const auto run = [](Engine &e, float confidence) {
+        auto s = snap({{"jawOpen", 0.2f}, {"mouthFunnel", 0.4f}, {"_addon_jawOpen", 0.9f}, {"lipFunnelUpper", 0.0f},
+                       {"_addon_lipFunnelUpper", 0.7f}, {"lipFunnelLower", 0.0f}, {"jawClench", 0.0f},
+                       {"_addon_jawClench", 0.6f}});
+        for (size_t i = 0; i < s.names.size(); i++)
+            if (s.names[i][0] == '_')
+                s.signals[i].confidence = confidence;
+        std::vector<Engine::Output> out;
+        e.process(s, 1, out);
+        return out;
+    };
+    const auto val = [](const std::vector<Engine::Output> &out, const char *n) {
+        const auto *o = output_of(out, n);
+        return o ? o->mapped.value : NAN;
+    };
+    // The correction doubles jawOpen, and it must read the built-in value, not the add-on's.
+    Profile p;
+    p.correction.enabled = true;
+    p.correction.inputs = {"jawOpen"};
+    p.correction.outputs = {"jawOpen", "mouthFunnel"};
+    p.correction.weights = {2, 0, 1, 0.3f};
+    Engine e;
+    e.set_profile(p);
+    auto out = run(e, 1);
+    CHECK(val(out, "jawOpen") == Approx(0.9f));
+    CHECK(val(out, "mouthFunnel") == Approx(0.5f));
+    CHECK(val(out, "lipFunnelUpper") == Approx(0.7f));
+    CHECK(val(out, "lipFunnelLower") == Approx(0.5f));   // No add-on value: the corrected base shape.
+    CHECK(val(out, "jawClench") == Approx(0.6f));
+    CHECK_FALSE(output_of(out, "_addon_jawOpen"));       // Internal, never sent.
+    // Add-on off: the corrected built-in values, and nothing for a shape without a base.
+    out = run(e, 0);
+    CHECK(val(out, "jawOpen") == Approx(0.4f));
+    CHECK(val(out, "lipFunnelUpper") == Approx(0.5f));
+    CHECK(val(out, "jawClench") == 0.0f);
+
+    // A mapping of the base shape also counts for the split shapes that only follow it, and so does hiding it.
+    Profile half;
+    ParamMap m = pm("mouthFunnel");
+    m.out_max = 0.5f;
+    half.params.push_back(m);
+    e.set_profile(half);
+    out = run(e, 0);
+    CHECK(val(out, "mouthFunnel") == Approx(0.2f));
+    CHECK(val(out, "lipFunnelUpper") == Approx(0.2f));
+    CHECK(val(run(e, 1), "lipFunnelUpper") == Approx(0.7f));
+    Profile hidden;
+    hidden.hidden = {"mouthFunnel"};
+    e.set_profile(hidden);
+    CHECK(val(run(e, 0), "lipFunnelUpper") == 0.0f);
+    // Bypass skips the profile, not the add-on.
+    Profile bypass = p;
+    bypass.bypass = true;
+    e.set_profile(bypass);
+    CHECK(val(run(e, 1), "jawOpen") == Approx(0.9f));
+    CHECK(val(run(e, 0), "jawOpen") == Approx(0.2f));
+}

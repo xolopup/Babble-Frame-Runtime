@@ -838,6 +838,13 @@ TEST_CASE("the Train page lists the steps by group on pages, with actions for st
     view.render(c, s, rates(), std::nullopt);
     CHECK_FALSE(train_actions(view).count("record:neutral"));
 
+    // The switch of the add-on turns it off when it is in use.
+    s.train.cnn_active = true;
+    view.render(c, s, rates(), std::nullopt);
+    found = train_actions(view);
+    CHECK(found.count("remove_addon"));
+    CHECK_FALSE(found.count("use_model"));
+
     // The switch of the correction removes it when it is in use. A running model can be cancelled.
     s.train.correction_active = true;
     s.train.cnn_running = true;
@@ -925,6 +932,38 @@ TEST_CASE("while a step records, the Train page shows the prompt, a strength bar
         view.render(c, s, rates(), std::nullopt);
         CHECK(memcmp(without.data(), c.data(), without.size()) != 0);
     }
+}
+
+TEST_CASE("a dot step draws the dot on its picture, and a group of only optional steps can be recorded") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    view.set_pictures_dir(std::filesystem::path(BABBLE_RESOURCES_DIR) / "train_pictures");
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    Status s{true, Worn::Yes, on(Health::Working, 120), on(Health::Working, 90)};
+    s.train = train_view();
+    s.train.phase = "hold";
+    s.train.step_id = "tongue_follow";
+    view.set_page(DashboardView::Page::Train);
+    view.render(c, s, rates(), std::nullopt);
+    const std::vector<uint8_t> before(c.data(), c.data() + size_t(c.width()) * c.height() * 4);
+    s.train.dot = true;
+    s.train.dot_x = 1;   // Right.
+    view.render(c, s, rates(), std::nullopt);
+    // The picture tile is 320 wide around (630, 314).
+    const auto changed = [&](int x, int y) {
+        const size_t i = (size_t(y) * c.width() + x) * 4;
+        return std::memcmp(&before[i], c.data() + i, 4) != 0;
+    };
+    CHECK(changed(630 + 110, 314));
+    CHECK_FALSE(changed(630 - 110, 314));
+    CHECK_FALSE(changed(630, 314 - 60));
+
+    s.train.dot = false;
+    s.train.phase = "idle";
+    s.train.steps = {{"a", "A", "More shapes"}, {"b", "B", "More shapes"}};
+    s.train.steps[0].optional = s.train.steps[1].optional = true;
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(train_actions(view).count("record:a,b"));
 }
 
 TEST_CASE("the group button and Record Missing leave out the optional steps") {

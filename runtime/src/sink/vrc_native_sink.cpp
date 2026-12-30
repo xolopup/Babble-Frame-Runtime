@@ -2,6 +2,7 @@
 
 #include "core/clock.h"
 #include "core/log.h"
+#include "model/face_shapes.h"
 #include "sink/osc.h"
 #include "state/expression_state.h"
 
@@ -93,6 +94,25 @@ const std::map<std::string_view, std::vector<uint8_t>> &shape_table() {
         {"tongueFlat", {TongueFlat}},
         {"tongueTwistLeft", {TongueTwistLeft}},
         {"tongueTwistRight", {TongueTwistRight}},
+        // The extra shapes of an add-on model.
+        {"lipFunnelUpper", {LipFunnelUpperLeft, LipFunnelUpperRight}},
+        {"lipFunnelLower", {LipFunnelLowerLeft, LipFunnelLowerRight}},
+        {"lipPuckerUpper", {LipPuckerUpperLeft, LipPuckerUpperRight}},
+        {"lipPuckerLower", {LipPuckerLowerLeft, LipPuckerLowerRight}},
+        {"mouthUpperLeft", {MouthUpperLeft}},
+        {"mouthUpperRight", {MouthUpperRight}},
+        {"mouthLowerLeft", {MouthLowerLeft}},
+        {"mouthLowerRight", {MouthLowerRight}},
+        {"mouthCornerSlantLeft", {MouthCornerSlantLeft}},
+        {"mouthCornerSlantRight", {MouthCornerSlantRight}},
+        {"mouthTightenerLeft", {MouthTightenerLeft}},
+        {"mouthTightenerRight", {MouthTightenerRight}},
+        {"lipSuckCornerLeft", {LipSuckCornerLeft}},
+        {"lipSuckCornerRight", {LipSuckCornerRight}},
+        {"nasalDilationLeft", {NasalDilationLeft}},
+        {"nasalDilationRight", {NasalDilationRight}},
+        {"jawBackward", {JawBackward}},
+        {"jawClench", {JawClench}},
         {"LeftEyeWiden", {EyeWideLeft}},
         {"RightEyeWiden", {EyeWideRight}},
         {"CombinedEyeWiden", {EyeWideLeft, EyeWideRight}},
@@ -130,6 +150,7 @@ Target target_of(std::string_view signal) {
     else if (auto it = shape_table().find(signal); it != shape_table().end()) {
         t.kind = Target::Shapes;
         t.shapes = it->second;
+        t.extra = face::find_extra(signal) != nullptr;
     }
     return t;
 }
@@ -152,11 +173,17 @@ Blob encode(const std::vector<Target> &targets, const std::vector<std::optional<
         case Target::LeftPupil: lpupil = pupil_weight(v); break;
         case Target::RightPupil: rpupil = pupil_weight(v); break;
         case Target::Shapes:
-            for (uint8_t s : targets[i].shapes)
-                shapes[s] = v;
+            if (!targets[i].extra)
+                for (uint8_t s : targets[i].shapes)
+                    shapes[s] = v;
             break;
         }
     }
+    // The extra shapes are finer than the built-in ones ("mouthFunnel"), so they go on top in any signal order.
+    for (size_t i = 0; i < targets.size() && i < values.size(); i++)
+        if (targets[i].extra && values[i])
+            for (uint8_t s : targets[i].shapes)
+                shapes[s] = *values[i];
     Blob b{};
     b[0] = to_byte(rx);
     b[1] = to_byte(-rx);

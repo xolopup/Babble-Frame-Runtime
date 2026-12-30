@@ -2,6 +2,7 @@
 
 #include "core/clock.h"
 #include "core/log.h"
+#include "model/face_shapes.h"
 #include "osc_router/osc_router.h"
 #include "sink/osc.h"
 #include "state/expression_state.h"
@@ -204,7 +205,9 @@ void OscSink::run() {
             addresses.clear();
             for (const auto &nm : snap.names) {
                 // Never send a signal whose name starts with '_', because it is an internal signal.
-                if (nm.starts_with('_') || std::find(exclude_.begin(), exclude_.end(), nm) != exclude_.end()) {
+                // The Babble format has a fixed set of names, so the extra shapes of an add-on model stay out too.
+                if (nm.starts_with('_') || face::find_extra(nm) ||
+                    std::find(exclude_.begin(), exclude_.end(), nm) != exclude_.end()) {
                     addresses.emplace_back();
                     continue;
                 }

@@ -60,6 +60,7 @@ struct BabbleMonoFace::Model {
     std::vector<float> input, values;
     std::vector<uint16_t> half_in;
     std::vector<uint8_t> u8_in;
+    uint64_t last_capture_ns = 0;
 };
 
 BabbleMonoFace::BabbleMonoFace(const nlohmann::json &cfg, PipelineDeps deps)
@@ -69,8 +70,9 @@ BabbleMonoFace::~BabbleMonoFace() = default;
 
 std::filesystem::path BabbleMonoFace::models_dir() { return paths::config_dir() / "models"; }
 
-std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, const std::string &custom_path,
+std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(Kind kind, const std::string &custom_path,
                                                                   std::string *error) {
+    const bool custom = kind != Kind::Builtin;
     const auto fail = [&](const std::string &msg) {
         if (error)
             *error = msg;
@@ -83,7 +85,7 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, c
         m->path = model_path("model");
     } else {
         if (custom_path.empty())
-            return fail("no custom model is chosen (custom_model)");
+            return fail("no custom model is chosen");
         std::filesystem::path p = custom_path;
         if (custom_path.rfind("~/", 0) == 0 && getenv("HOME"))
             p = std::filesystem::path(getenv("HOME")) / custom_path.substr(2);
@@ -92,7 +94,7 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, c
         m->path = p;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(p, ec))
-            return fail("custom model " + p.string() + " does not exist");
+            return fail("model " + p.string() + " does not exist");
         // The description next to the model, then the inline one from the config.
         std::filesystem::path side = p;
         side.replace_extension(".json");
@@ -102,7 +104,8 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, c
             if (spec_json.is_discarded())
                 return fail(side.string() + " is not valid JSON");
         }
-        spec_json = model::merge_spec_json(spec_json, cfg_.value("custom", nlohmann::json::object()));
+        if (kind == Kind::Custom)
+            spec_json = model::merge_spec_json(spec_json, cfg_.value("custom", nlohmann::json::object()));
     }
     std::string err;
     const auto spec = model::spec_from_json(spec_json, &err);
@@ -165,7 +168,12 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, c
     m->names = *names;
     for (size_t i = 0; i < n; i++)
         if (!m->names[i].empty()) {
-            m->ids.push_back(deps_.state.add_signal(m->names[i]));
+            if (kind == Kind::Addon) {
+                deps_.state.add_signal(m->names[i]);   // So that a shape the main model lacks is a signal too.
+                m->ids.push_back(deps_.state.add_signal(std::string(face::kAddonPrefix) + m->names[i]));
+            } else {
+                m->ids.push_back(deps_.state.add_signal(m->names[i]));
+            }
             m->id_index.push_back(i);
         }
     if (m->ids.empty())
@@ -177,6 +185,8 @@ std::unique_ptr<BabbleMonoFace::Model> BabbleMonoFace::load_model(bool custom, c
     face::CalibMode mode = face::CalibMode::Auto;
     if (!face::parse_mode(cal.value("mode", "auto"), &mode))
         return fail("calibration mode must be auto, raw or manual");
+    if (kind == Kind::Addon)
+        mode = face::CalibMode::Raw;   // It learned the user's own full range.
     m->calibration = std::make_unique<face::Calibration>(n, mode);
     const auto ranges = cal.value("ranges", nlohmann::json::object());
     for (size_t i = 0; i < n; i++) {
@@ -214,12 +224,12 @@ bool BabbleMonoFace::init() {
 
     std::string err, custom_err;
     if (custom_) {
-        model_ = load_model(true, custom_path_, &custom_err);
+        model_ = load_model(Kind::Custom, custom_path_, &custom_err);
         if (!model_)
             LOG.error("pipeline %s: custom model: %s; using the built-in model", name_.c_str(), custom_err.c_str());
     }
     if (!model_) {
-        model_ = load_model(false, "", &err);
+        model_ = load_model(Kind::Builtin, "", &err);
         if (!model_) {
             LOG.error("pipeline %s: %s", name_.c_str(), err.c_str());
             return false;
@@ -248,8 +258,16 @@ bool BabbleMonoFace::init() {
                  {"signals", m.ids.size()},
                  {"error", custom_err},
                  {"pending", false},
-                 {"models_dir", models_dir().string()}};
+                 {"models_dir", models_dir().string()},
+                 {"addon_model", ""},
+                 {"addon_shapes", nlohmann::json::array()},
+                 {"addon_error", ""}};
+        if (const std::string addon = cfg_.value("addon_model", ""); !addon.empty()) {
+            pending_addon_ = addon;
+            has_pending_ = true;
+        }
     }
+    apply_addon();
     return true;
 }
 
@@ -264,6 +282,10 @@ bool BabbleMonoFace::set_option(const std::string &key, const nlohmann::json &va
         custom_path_ = value.get<std::string>();
         if (!custom_)
             return true;   // Remembered for when the custom model is turned on.
+    } else if (key == "addon_model" && value.is_string()) {
+        pending_addon_ = value.get<std::string>();
+        has_pending_ = true;
+        return true;
     } else {
         return false;
     }
@@ -280,9 +302,46 @@ nlohmann::json BabbleMonoFace::info() const {
     return info_;
 }
 
+void BabbleMonoFace::apply_addon() {
+    std::string path;
+    {
+        std::lock_guard lock(mutex_);
+        if (!pending_addon_)
+            return;
+        path = *pending_addon_;
+        pending_addon_.reset();
+        has_pending_ = pending_.has_value();
+    }
+    std::string err;
+    std::unique_ptr<Model> next = path.empty() ? nullptr : load_model(Kind::Addon, path, &err);
+    if (!path.empty() && !next)
+        LOG.error("pipeline %s: add-on model: %s; running without it", name_.c_str(), err.c_str());
+    // Confidence 0 gives the shapes of the old add-on back to the main model.
+    std::vector<std::pair<SignalId, Signal>> off;
+    if (addon_)
+        for (SignalId id : addon_->ids)
+            off.emplace_back(id, Signal{0.0f, 0.0f, mono_ns()});
+    if (!off.empty())
+        publish(off);
+    addon_ = std::move(next);
+    nlohmann::json shapes = nlohmann::json::array();
+    if (addon_) {
+        for (size_t i : addon_->id_index)
+            shapes.push_back(addon_->names[i]);
+        LOG.info("pipeline %s: add-on model %s (%s, input %s) gives %zu shapes", name_.c_str(),
+                 addon_->path.filename().c_str(), addon_->backend.c_str(), shape_text(addon_->in_spec.shape).c_str(),
+                 addon_->ids.size());
+    }
+    std::lock_guard lock(mutex_);
+    info_["addon_model"] = addon_ ? addon_->path.filename().string() : "";
+    info_["addon_shapes"] = std::move(shapes);
+    info_["addon_error"] = err;
+}
+
 void BabbleMonoFace::apply_pending() {
     if (!has_pending_.load())
         return;
+    apply_addon();
     Request req;
     {
         std::lock_guard lock(mutex_);
@@ -293,7 +352,7 @@ void BabbleMonoFace::apply_pending() {
         has_pending_ = false;
     }
     std::string err;
-    auto next = load_model(req.custom, req.path, &err);
+    auto next = load_model(req.custom ? Kind::Custom : Kind::Builtin, req.path, &err);
     std::lock_guard lock(mutex_);
     info_["pending"] = has_pending_.load();
     if (!next) {
@@ -316,7 +375,6 @@ void BabbleMonoFace::apply_pending() {
                                   }),
                    retired_.end());
     model_ = std::move(next);
-    last_capture_ns_ = 0;
     const Model &m = *model_;
     LOG.info("pipeline %s: switched to the %s model %s (%s, input %s, %zu values)", name_.c_str(),
              m.custom ? "custom" : "built-in", m.path.filename().c_str(), m.backend.c_str(),
@@ -332,8 +390,10 @@ void BabbleMonoFace::apply_pending() {
         publish(zero);
 }
 
-void BabbleMonoFace::prepare(const Frame &f, float *input) {
-    const model::InputShape &shape = model_->shape;
+void BabbleMonoFace::prepare(const Frame &f, float *input) { prepare(f, *model_, input); }
+
+void BabbleMonoFace::prepare(const Frame &f, const Model &m, float *input) {
+    const model::InputShape &shape = m.shape;
     // An ROI that is empty or does not fit selects the full image, as in the Baballonia ImageTransformer.
     img::View cur{f.data, f.width, f.height, f.stride};
     if (roi_.w && roi_.h && roi_.x + roi_.w <= f.width && roi_.y + roi_.h <= f.height)
@@ -377,7 +437,7 @@ void BabbleMonoFace::prepare(const Frame &f, float *input) {
     small_.resize(size_t(ow) * oh);
     img::Mut small{small_.data(), ow, oh, ow};
     img::resize_linear(cur, small);
-    model::fill_input(small_.data(), ow, shape, model_->spec, input);
+    model::fill_input(small_.data(), ow, shape, m.spec, input);
 }
 
 std::vector<std::pair<SignalId, Signal>> BabbleMonoFace::neutral(uint64_t now) const {
@@ -385,22 +445,15 @@ std::vector<std::pair<SignalId, Signal>> BabbleMonoFace::neutral(uint64_t now) c
     if (model_)
         for (SignalId id : model_->ids)
             updates.emplace_back(id, Signal{0.0f, 0.0f, now});
+    if (addon_)
+        for (SignalId id : addon_->ids)
+            updates.emplace_back(id, Signal{0.0f, 0.0f, now});
     return updates;
 }
 
-void BabbleMonoFace::process(const StereoFrame &sf) {
-    apply_pending();
-    if (!sf.left)
-        return;
-    Model &m = *model_;
-    if (reset_pending_.exchange(false)) {
-        if (m.filter)
-            m.filter->reset();
-        m.calibration->reset();
-        last_capture_ns_ = 0;
-    }
+bool BabbleMonoFace::run_model(Model &m, const Frame &f, uint64_t capture_ns) {
     const uint64_t t0 = mono_ns();
-    prepare(*sf.left, m.input.data());
+    prepare(f, m, m.input.data());
     const uint64_t t1 = mono_ns();
 
     const TensorSpec &is = m.in_spec;
@@ -421,7 +474,7 @@ void BabbleMonoFace::process(const StereoFrame &sf) {
     for (size_t i = 0; i < outs.size(); i++)
         ov[i] = {m.out_buf[i].data(), &outs[i]};
     if (!m.runner->run(iv, ov))
-        return;
+        return false;
     const TensorSpec &os = outs[m.out_index];
     const void *raw = m.out_buf[m.out_index].data();
     if (os.dtype == DType::F16) {
@@ -437,22 +490,45 @@ void BabbleMonoFace::process(const StereoFrame &sf) {
 
     model::apply_outputs(m.spec, m.values.data(), m.values.size());
     if (m.filter) {
-        const double dt = last_capture_ns_ && sf.capture_ns > last_capture_ns_
-                              ? double(sf.capture_ns - last_capture_ns_) / 1e9
+        const double dt = m.last_capture_ns && capture_ns > m.last_capture_ns
+                              ? double(capture_ns - m.last_capture_ns) / 1e9
                               : 0.0;
         m.filter->apply(m.values, dt);
     }
-    last_capture_ns_ = sf.capture_ns;
+    m.last_capture_ns = capture_ns;
     m.calibration->apply(m.values);
-
-    std::vector<std::pair<SignalId, Signal>> updates;
-    updates.reserve(m.ids.size());
-    for (size_t k = 0; k < m.ids.size(); k++)
-        updates.emplace_back(m.ids[k], Signal{m.values[m.id_index[k]], 1.0f, sf.capture_ns});
-    publish(updates);
 
     preprocess_.add(t1 - t0);
     inference_.add(t2 - t1);
+    return true;
+}
+
+void BabbleMonoFace::process(const StereoFrame &sf) {
+    apply_pending();
+    if (!sf.left)
+        return;
+    if (reset_pending_.exchange(false))
+        for (Model *m : {model_.get(), addon_.get()})
+            if (m) {
+                if (m->filter)
+                    m->filter->reset();
+                m->calibration->reset();
+                m->last_capture_ns = 0;
+            }
+    if (!run_model(*model_, *sf.left, sf.capture_ns))
+        return;
+    const bool addon_ok = addon_ && run_model(*addon_, *sf.left, sf.capture_ns);
+
+    // Both models go out in one update, so no reader sees them mixed from two frames.
+    std::vector<std::pair<SignalId, Signal>> updates;
+    updates.reserve(model_->ids.size() + (addon_ ? addon_->ids.size() : 0));
+    for (size_t k = 0; k < model_->ids.size(); k++)
+        updates.emplace_back(model_->ids[k], Signal{model_->values[model_->id_index[k]], 1.0f, sf.capture_ns});
+    if (addon_)
+        for (size_t k = 0; k < addon_->ids.size(); k++)
+            updates.emplace_back(addon_->ids[k], Signal{addon_ok ? addon_->values[addon_->id_index[k]] : 0.0f,
+                                                        addon_ok ? 1.0f : 0.0f, sf.capture_ns});
+    publish(updates);
 }
 
 }

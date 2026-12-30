@@ -1,5 +1,7 @@
 #include "osc_router/osc_router_internal.h"
 
+#include "model/face_shapes.h"
+
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -507,6 +509,8 @@ struct Param {
     const char *expr;
     bool is_signed = false;
     bool gaze = false;   // Gaze stays float in the binary layout.
+    // The expression for when an extra shape that `expr` reads does not exist (no add-on model); null = leave it out.
+    const char *without_extra = nullptr;
 };
 
 // VRCFaceTracking v2 avatar parameters from the signals that the runtime has.
@@ -532,7 +536,7 @@ const std::vector<Param> &vrcft_params() {
         {"JawOpen", "jawOpen"},
         {"MouthClosed", "mouthClose"},
         {"JawX", "sub(jawRight, jawLeft)", true},
-        {"JawZ", "jawForward", true},
+        {"JawZ", "sub(jawForward, jawBackward)", true, false, "jawForward"},
         {"CheekPuffSuckLeft", "sub(cheekPuffLeft, cheekSuckLeft)", true},
         {"CheekPuffSuckRight", "sub(cheekPuffRight, cheekSuckRight)", true},
         {"CheekPuffSuck", "sub(avg(cheekPuffLeft, cheekPuffRight), avg(cheekSuckLeft, cheekSuckRight))", true},
@@ -547,19 +551,19 @@ const std::vector<Param> &vrcft_params() {
         {"LipSuckUpper", "mouthRollUpper"},
         {"LipSuckLower", "mouthRollLower"},
         {"LipSuck", "avg(mouthRollUpper, mouthRollLower)"},
-        {"LipFunnelUpperLeft", "mouthFunnel"},
-        {"LipFunnelUpperRight", "mouthFunnel"},
-        {"LipFunnelLowerLeft", "mouthFunnel"},
-        {"LipFunnelLowerRight", "mouthFunnel"},
-        {"LipFunnelUpper", "mouthFunnel"},
-        {"LipFunnelLower", "mouthFunnel"},
+        {"LipFunnelUpperLeft", "lipFunnelUpper", false, false, "mouthFunnel"},
+        {"LipFunnelUpperRight", "lipFunnelUpper", false, false, "mouthFunnel"},
+        {"LipFunnelLowerLeft", "lipFunnelLower", false, false, "mouthFunnel"},
+        {"LipFunnelLowerRight", "lipFunnelLower", false, false, "mouthFunnel"},
+        {"LipFunnelUpper", "lipFunnelUpper", false, false, "mouthFunnel"},
+        {"LipFunnelLower", "lipFunnelLower", false, false, "mouthFunnel"},
         {"LipFunnel", "mouthFunnel"},
-        {"LipPuckerUpperLeft", "mouthPucker"},
-        {"LipPuckerUpperRight", "mouthPucker"},
-        {"LipPuckerLowerLeft", "mouthPucker"},
-        {"LipPuckerLowerRight", "mouthPucker"},
-        {"LipPuckerUpper", "mouthPucker"},
-        {"LipPuckerLower", "mouthPucker"},
+        {"LipPuckerUpperLeft", "lipPuckerUpper", false, false, "mouthPucker"},
+        {"LipPuckerUpperRight", "lipPuckerUpper", false, false, "mouthPucker"},
+        {"LipPuckerLowerLeft", "lipPuckerLower", false, false, "mouthPucker"},
+        {"LipPuckerLowerRight", "lipPuckerLower", false, false, "mouthPucker"},
+        {"LipPuckerUpper", "lipPuckerUpper", false, false, "mouthPucker"},
+        {"LipPuckerLower", "lipPuckerLower", false, false, "mouthPucker"},
         {"LipPucker", "mouthPucker"},
         // Mouth.
         {"MouthUpperUpLeft", "mouthUpperUpLeft"},
@@ -569,8 +573,8 @@ const std::vector<Param> &vrcft_params() {
         {"MouthLowerDownRight", "mouthLowerDownRight"},
         {"MouthLowerDown", "avg(mouthLowerDownLeft, mouthLowerDownRight)"},
         {"MouthOpen", "avg(mouthUpperUpLeft, mouthUpperUpRight, mouthLowerDownLeft, mouthLowerDownRight)"},
-        {"MouthUpperX", "sub(mouthRight, mouthLeft)", true},
-        {"MouthLowerX", "sub(mouthRight, mouthLeft)", true},
+        {"MouthUpperX", "sub(mouthUpperRight, mouthUpperLeft)", true, false, "sub(mouthRight, mouthLeft)"},
+        {"MouthLowerX", "sub(mouthLowerRight, mouthLowerLeft)", true, false, "sub(mouthRight, mouthLeft)"},
         {"MouthX", "sub(mouthRight, mouthLeft)", true},
         {"MouthCornerPullLeft", "mouthSmileLeft"},
         {"MouthCornerPullRight", "mouthSmileRight"},
@@ -594,6 +598,19 @@ const std::vector<Param> &vrcft_params() {
         {"MouthPressRight", "mouthPressRight"},
         {"MouthRaiserUpper", "mouthShrugUpper"},
         {"MouthRaiserLower", "mouthShrugLower"},
+        // Only an add-on model has these.
+        {"JawBackward", "jawBackward"},
+        {"JawClench", "jawClench"},
+        {"MouthCornerSlantLeft", "mouthCornerSlantLeft"},
+        {"MouthCornerSlantRight", "mouthCornerSlantRight"},
+        {"MouthTightenerLeft", "mouthTightenerLeft"},
+        {"MouthTightenerRight", "mouthTightenerRight"},
+        {"LipSuckCornerLeft", "lipSuckCornerLeft"},
+        {"LipSuckCornerRight", "lipSuckCornerRight"},
+        {"NasalDilationLeft", "nasalDilationLeft"},
+        {"NasalDilationRight", "nasalDilationRight"},
+        {"MouthTightener", "avg(mouthTightenerLeft, mouthTightenerRight)"},
+        {"NasalDilation", "avg(nasalDilationLeft, nasalDilationRight)"},
         // Tongue.
         {"TongueOut", "tongueOut"},
         {"TongueX", "sub(tongueRight, tongueLeft)", true},
@@ -650,11 +667,24 @@ std::vector<std::string> signal_list(const std::vector<std::string> &available) 
 }
 
 void add_params(std::vector<Mapping> &out, const std::vector<Param> &params, const std::string &dir, Group group,
-                int binary_bits) {
+                int binary_bits, const std::vector<std::string> &available) {
+    // True if the expression reads an extra shape that no add-on model gives.
+    const auto lacks_extra = [&](const char *expr) {
+        const auto e = parse_expr(expr);
+        const auto names = e ? expr_signals(*e) : std::vector<std::string>{};
+        return std::any_of(names.begin(), names.end(), [&](const std::string &s) {
+            return face::find_extra(s) && std::find(available.begin(), available.end(), s) == available.end();
+        });
+    };
     for (const auto &p : params) {
         Mapping m;
         m.address = "{prefix}" + dir + p.name;
         m.expr = p.expr;
+        if (lacks_extra(p.expr)) {
+            if (!p.without_extra)
+                continue;
+            m.expr = p.without_extra;
+        }
         if (!in_group(m, group))
             continue;
         if (binary_bits <= 0 || p.gaze) {
@@ -723,16 +753,18 @@ std::vector<Mapping> layout_mappings(const std::string &id, Group group, const s
                                      int binary_bits) {
     std::vector<Mapping> out;
     if (id == "vrcft_v2") {
-        add_params(out, vrcft_params(), "/v2/", group, 0);
+        add_params(out, vrcft_params(), "/v2/", group, 0, available);
     } else if (id == "vrcft_v2_binary") {
-        add_params(out, vrcft_params(), "/v2/", group, std::clamp(binary_bits, 1, 8));
+        add_params(out, vrcft_params(), "/v2/", group, std::clamp(binary_bits, 1, 8), available);
     } else if (id == "etvr") {
-        add_params(out, etvr_params(), "/", group, 0);
+        add_params(out, etvr_params(), "/", group, 0, available);
     } else if (id == "baballonia" || id == "resonite" || id == "passthrough") {
         for (const auto &s : signal_list(available)) {
             const Group g = classify(s);
             if (group != Group::All && g != group)
                 continue;
+            if (id == "baballonia" && face::find_extra(s))
+                continue;   // The Babble format has a fixed set of names.
             Mapping m;
             m.expr = s;
             if (id == "resonite")

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "model/face_shapes.h"
 #include "core/metrics.h"
 #include "sink/osc.h"
 #include "sink/sink.h"
@@ -260,4 +261,24 @@ TEST_CASE("the PC address of the Outputs page comes before Steam Link, and a fix
     CHECK(status_after_send(static_cast<VrcNativeSink *>(sink.get())).kind == "host");
     sink->stop();
     close(rx);
+}
+
+TEST_CASE("the extra shapes of an add-on model go on top of the built-in ones in any order") {
+    for (const bool first : {true, false}) {
+        std::vector<vrc_native::Target> targets = {vrc_native::target_of("mouthFunnel"),
+                                                   vrc_native::target_of("lipFunnelUpper"),
+                                                   vrc_native::target_of("jawClench")};
+        std::vector<std::optional<float>> values = {0.2f, 1.0f, 1.0f};
+        if (!first) {
+            std::swap(targets[0], targets[1]);
+            std::swap(values[0], values[1]);
+        }
+        const auto b = vrc_native::encode(targets, values);
+        CHECK(b[14 + 36] == 255);   // LipFunnelUpperRight
+        CHECK(b[14 + 37] == 255);   // LipFunnelUpperLeft
+        CHECK(b[14 + 38] == 51);    // LipFunnelLowerRight still follows mouthFunnel.
+        CHECK(b[14 + 27] == 255);   // JawClench
+    }
+    for (const auto &e : face::kExtraShapes)
+        CHECK_MESSAGE(vrc_native::target_of(e.name).kind == vrc_native::Target::Shapes, e.name);
 }

@@ -5,7 +5,7 @@
 (() => {
     const P = B.pages.train = {};
     let cameraOn = false, pictureId = '';
-    let st = null, lastSpoken = '', setsKey = '', libKey = '';
+    let st = null, lastSpoken = '', setsKey = '', libKey = '', stepsKey = '';
     const PHASES = { prep: 'Get ready', relax: 'Relax', ramp: 'Now', hold: 'Hold it', release: 'Relax again' };
 
     const act = async (action, msg) => {
@@ -51,11 +51,18 @@
         B.$('tc-remove').onclick = () => act('remove_correction', 'Correction off');
         B.$('tm-train').onclick = () => act('train_model', 'Training started on the headset');
         B.$('tm-cancel').onclick = () => act('cancel_model');
+        B.$('tm-use').onclick = () => (st.active_addon ? act('remove_addon', 'Add-on off') : act('use_model', 'Using the add-on'));
         B.$('tm-builtin').onclick = () => act('use_builtin_model', 'Switching to the built-in model');
         try { B.$('tp-voice').checked = localStorage.getItem('babble.trainVoice') === '1'; } catch (e) { /* No storage. */ }
         B.$('tp-voice').onchange = () => { try { localStorage.setItem('babble.trainVoice', B.$('tp-voice').checked ? '1' : '0'); } catch (e) { /* No storage. */ } };
-        // Fast while recording (for the countdown), slower when idle.
-        B.poll('train', () => (st && st.phase !== 'idle') || Date.now() % 1000 < 260 ? load() : null, 250);
+        // Slow when idle, faster while recording (for the countdown), fastest for the moving dot.
+        let last = 0;
+        B.poll('train', () => {
+            const wait = !st || st.phase === 'idle' ? 1000 : st.dot ? 0 : 250;
+            if (Date.now() - last < wait - 50) return null;
+            last = Date.now();
+            return load();
+        }, 100);
     };
 
     P.show = load;
@@ -112,6 +119,13 @@
         camera(recording && B.active === 'train');
         if (recording) {
             picture(st.step_id);
+            const dot = B.$('tp-dot');
+            dot.hidden = !st.dot;
+            if (st.dot) {   // The guide circle of the picture: radius 110 of 320 around the centre.
+                dot.style.left = 50 + st.dot.x * 34.4 + '%';
+                dot.style.top = 50 - st.dot.y * 34.4 + '%';
+            }
+            B.$('tp-caption').textContent = st.dot ? 'Follow the dot (like a mirror)' : 'Do this (like a mirror)';
             B.$('tp-phase').textContent = PHASES[st.phase] || st.phase;
             B.$('tp-instr').textContent = st.phase === 'relax' || st.phase === 'release' ? 'Relax your face' : st.instruction;
             B.$('tp-step').textContent = st.step_label;
@@ -135,6 +149,14 @@
         B.$('tr-count').textContent = `${main.filter((s) => s.recorded).length} of ${main.length} steps recorded` + (extra ? ` + ${extra} optional` : '');
 
         // The steps, by group, each with Record / Redo and Forget; a whole group can be redone.
+        renderSteps(recording);
+        renderTrainers(recording);
+    }
+
+    function renderSteps(recording) {
+        const key = JSON.stringify([st.set, st.steps, recording]);
+        if (key === stepsKey) return;
+        stepsKey = key;
         const box = B.$('tr-steps');
         box.textContent = '';
         const groups = new Map();
@@ -143,10 +165,11 @@
             groups.get(s.group).push(s);
         }
         for (const [name, steps] of groups) {
+            const all = steps.every((s) => s.optional);   // A group of only optional steps records them all.
             const g = B.el('div', { class: 'train-group panel', style: { margin: 0 } });
             g.append(B.el('h3', {}, name, B.el('span', { class: 'spacer' }),
-                B.el('button', { class: 'small', disabled: recording, title: 'Record every step of this group again (optional steps only if they have a take)',
-                    onclick: () => act('record:' + steps.filter((s) => !s.optional || s.recorded).map((s) => s.id).join(','), `Recording ${name}`) }, 'Redo group')));
+                B.el('button', { class: 'small', disabled: recording, title: all ? 'Record every step of this group' : 'Record every step of this group again (optional steps only if they have a take)',
+                    onclick: () => act('record:' + steps.filter((s) => all || !s.optional || s.recorded).map((s) => s.id).join(','), `Recording ${name}`) }, steps.some((s) => s.recorded) ? 'Redo group' : 'Record group')));
             for (const s of steps) {
                 const q = s.quality, qc = q >= 0.7 ? 'good' : q >= 0.4 ? 'ok' : 'poor';
                 const info = st.routine && st.routine.steps ? st.routine.steps.find((x) => x.id === s.id) : null;
@@ -159,8 +182,9 @@
             }
             box.append(g);
         }
+    }
 
-        // Trainers.
+    function renderTrainers(recording) {
         const active = st.models.find((m) => m.id === st.active_correction);
         const cb = B.$('tc-badge');
         cb.textContent = st.correction_active ? 'on' : st.correction_ready ? 'trained, off' : 'not trained';
@@ -169,11 +193,13 @@
         B.$('tc-text').textContent = (active ? `in use: ${active.name}` : st.correction_active ? 'in use: a correction from an older version' : '') +
             (st.correction_ready ? `${active || st.correction_active ? ' · ' : ''}this set's newest: mean error ${st.correction_error.toFixed(3)}` : '');
         const mb = B.$('tm-badge');
-        mb.textContent = !st.cnn_available ? 'unavailable' : st.cnn_running ? 'training' : st.cnn_model ? 'trained' : '';
-        mb.className = 'badge ' + (st.cnn_running ? 'warn' : st.cnn_model ? 'ok' : '');
+        mb.textContent = st.cnn_running ? 'training' : st.active_addon ? 'on' : !st.cnn_available ? 'unavailable' : st.cnn_model ? 'trained, off' : 'not trained';
+        mb.className = 'badge ' + (st.cnn_running ? 'warn' : st.active_addon ? 'ok' : '');
+        B.$('tm-use').textContent = st.active_addon ? 'Turn add-on off' : 'Use';
+        B.$('tm-use').disabled = recording || (!st.active_addon && !st.cnn_model);
         B.$('tm-train').disabled = recording || st.cnn_running || !st.cnn_available;
         B.$('tm-cancel').disabled = !st.cnn_running;
-        B.$('tm-builtin').disabled = !st.base_model.startsWith('custom:');
+        B.$('tm-builtin').hidden = !st.base_model.startsWith('custom:');
         B.$('tm-bar').style.width = ((st.cnn_running ? st.cnn_progress : st.cnn_model ? 1 : 0) * 100).toFixed(0) + '%';
         B.$('tm-text').textContent = st.cnn_available ? st.cnn_text : st.cnn_unavailable;
         B.$('tr-message').textContent = st.message;
@@ -216,13 +242,14 @@
         B.$('tl-empty').hidden = models.length > 0;
         for (const m of models) {
             const isCorr = m.kind === 'correction';
-            const result = isCorr ? `error ${B.fmt(m.error_before)} → ${B.fmt(m.error_after)}` : m.val_loss ? `val loss ${B.fmt(m.val_loss, 4)}` : '';
+            const result = isCorr ? `error ${B.fmt(m.error_before)} → ${B.fmt(m.error_after)}` : m.kind === 'addon' ? B.el('span', { title: (m.shapes || []).join(', ') }, `${(m.shapes || []).length} shapes`) : m.val_loss ? `val loss ${B.fmt(m.val_loss, 4)}` : '';
+            const isFull = m.kind === 'personal';
             const notes = [];
             if (m.active) notes.push(B.el('span', { class: 'badge ok' }, 'in use'));
             const sets = st.sets.map((s) => s.name);
             rows.append(B.el('tr', { class: m.active ? 'active' : '' },
                 B.el('td', { title: m.id }, m.name, ' ', ...notes),
-                B.el('td', {}, isCorr ? 'correction' : 'personal model'),
+                B.el('td', {}, isCorr ? 'correction' : isFull ? 'full model' : 'add-on'),
                 B.el('td', {}, sets.includes(m.set) ? m.set : B.el('span', { class: 'muted', title: 'This set was deleted' }, m.set + ' (deleted)'),
                     B.el('div', { class: 'muted' }, `${m.steps.length} steps${m.frames ? ', ' + m.frames + ' frames' : ''}`)),
                 B.el('td', {}, when(m.created)),
@@ -231,17 +258,17 @@
                     B.el('button', { class: 'small primary', disabled: recording || m.active || (!isCorr && st.cnn_running),
                         onclick: () => {
                             const personalNow = st.base_model.startsWith('custom:');
-                            if (isCorr && personalNow && !confirm('Corrections work with the built-in face model, so this switches back to it from your personal model. Continue?')) return;
-                            if (!isCorr && st.correction_active && !confirm('Corrections work with the built-in face model only, so the correction is turned off. Continue?')) return;
+                            if (!isFull && personalNow && !confirm('This works with the built-in face model, so it switches back to it from your full model. Continue?')) return;
+                            if (isFull && (st.correction_active || st.active_addon) && !confirm('Corrections and add-ons work with the built-in face model only, so they are turned off. Continue?')) return;
                             act('use_model:' + m.id, `Using ${m.name}`);
                         } }, 'Use'),
                     B.el('button', { class: 'small', onclick: () => {
                         const name = prompt('Name:', m.name);
                         if (name !== null && name.trim() && name.trim() !== m.name) act(`rename_model:${m.id}:${name.trim()}`);
                     } }, 'Rename'),
-                    B.el('button', { class: 'small danger', disabled: m.active && !isCorr, title: m.active && !isCorr ? 'Switch to another model first' : 'Delete this model',
+                    B.el('button', { class: 'small danger', disabled: m.active && isFull, title: m.active && isFull ? 'Switch to another model first' : 'Delete this model',
                         onclick: () => {
-                            if (confirm(`Delete "${m.name}"? This cannot be undone.${m.active ? ' The correction is turned off.' : ''}`)) act('delete_model:' + m.id);
+                            if (confirm(`Delete "${m.name}"? This cannot be undone.${m.active ? ' It is turned off.' : ''}`)) act('delete_model:' + m.id);
                         } }, '×'))));
         }
     }

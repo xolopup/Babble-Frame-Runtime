@@ -93,5 +93,30 @@ TEST_CASE("the face pipeline runs a custom ONNX model and switches models live")
     CHECK(builtin->info()["active"] == "builtin");
     CHECK(builtin->info()["input"] == json{1, 1, 224, 224});
     CHECK(builtin->info()["outputs"] == 45);
+
+    // An add-on runs beside it, with its own signals; a shape that the built-in model lacks becomes a signal too.
+    const auto has = [&](const std::string &n) {
+        const auto snap = state.snapshot();
+        return std::find(snap.names.begin(), snap.names.end(), n) != snap.names.end();
+    };
+    std::ofstream(dir / "addon.onnx", std::ios::binary) << babble_test::mean_model(32, 1);
+    std::ofstream(dir / "addon.json") << json{{"input", {{"scale", 1.0}}}, {"outputs", {"jawOpen", "jawClench", ""}}};
+    CHECK_FALSE(has("jawClench"));
+    auto both = make({{"addon_model", (dir / "addon.onnx").string()}});
+    info = both->info();
+    CHECK(info["active"] == "builtin");
+    CHECK(info["outputs"] == 45);
+    CHECK(info["addon_model"] == "addon.onnx");
+    CHECK(info["addon_shapes"] == json{"jawOpen", "jawClench"});
+    CHECK(info["addon_error"] == "");
+    CHECK(has("_addon_jawOpen"));
+    CHECK(has("jawClench"));
+    CHECK_FALSE(both->set_option("addon_model", 5));
+    CHECK(both->set_option("addon_model", ""));
+    // One that cannot load is left out, with the error in the status.
+    auto bad = make({{"addon_model", (dir / "broken.onnx").string()}});
+    CHECK(bad->info()["active"] == "builtin");
+    CHECK(bad->info()["addon_model"] == "");
+    CHECK_FALSE(bad->info()["addon_error"].get<std::string>().empty());
     std::filesystem::remove_all(dir);
 }
